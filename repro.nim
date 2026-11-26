@@ -68,9 +68,20 @@
 ## the corpus compiles + runs identically.
 ##
 ## **Codec provisioning.** The nix dev shell supplies ``libwebp`` on
-## ``LD_LIBRARY_PATH`` (flake ``packages``), so the in-process libwebp
-## FFI (``adapters/webp_libwebp_ffi.nim``) is LIVE and the WebP codec
-## tests exercise the real encoder. The shell does NOT ship ``ffmpeg``,
+## ``LD_LIBRARY_PATH`` (flake ``packages``). The in-process libwebp
+## binding (``adapters/webp_libwebp_ffi.nim``) loads it at RUN time, on
+## first use, so wherever a test's run-edge has that environment the
+## WebP codec tests exercise the real encoder. Under ``repro test`` the
+## run-edges get it from the ``devEnv:`` below (reprobuild v0.2.25 and
+## later); the BUILD edges do not, so their compile-time ``pkg-config``
+## probe finds nothing and the binary resolves libwebp by soname through
+## the run-edge's loader path (the binding's header, "Which library is
+## loaded"). Where libwebp is absent (a reprobuild before v0.2.25;
+## Windows, whose ``devEnv:`` arm is empty) every binary still starts,
+## the in-process arms ``skip()``, and the encoder facade falls back to
+## ffmpeg; ``test_webp_ffi_absent_library`` holds that on every host by
+## pointing the binding at a library that does not exist. The shell does
+## NOT ship ``ffmpeg``,
 ## so the subprocess-fallback arms of the WebP tests
 ## (``test_webp_inprocess_subprocess_parity`` and the ffmpeg-only cases
 ## in ``test_webp_encoder_lifecycle`` / ``test_webp_inprocess_encoder_*``)
@@ -290,6 +301,10 @@ type
       ## The test asserts a wall-clock budget. Its execute edge runs after
       ## every other edge of the test graph (see the header, "Budget tests
       ## run last").
+    extraInputs: seq[string]
+      ## Files the compile reads besides ``src`` and the imported modules,
+      ## declared on the BUILD edge: a per-test ``<stem>.nims`` that Nim
+      ## loads beside the test's main module.
 
 const serialPoolName = "isonim_render_serve.bridge-serial"
 
@@ -369,6 +384,13 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
   # wall-clock assertion, so it stays unpooled/parallel.
   RenderServeTestSpec(source: "tests/test_webp_inprocess_encoder_lifecycle.nim",
     binary: "build/test-bin/test_webp_inprocess_encoder_lifecycle", pool: ""),
+  # The same binding with libwebp made absent by its per-test
+  # ``.nims`` (``-d:isonimLibwebpPath`` naming a file that never exists):
+  # the binary must start and the facade must not pick the in-process
+  # encoder. Spawns nothing, measures no time: unpooled.
+  RenderServeTestSpec(source: "tests/test_webp_ffi_absent_library.nim",
+    binary: "build/test-bin/test_webp_ffi_absent_library", pool: "",
+    extraInputs: @["tests/test_webp_ffi_absent_library.nims"]),
   # --- Wall-clock LATENCY-BUDGET tests (capacity-1 serial pool) -----
   # These assert a per-call / per-frame wall-clock budget (element-tree
   # delta < 1 ms/call; in-process WebP encode median < 16 ms @ 1280x800).
@@ -502,12 +524,17 @@ package isonim_render_serve:
   # for the in-process WebP encoder, ``nim`` on PATH for the cross-compile
   # gate tests, and ``markdownlint-cli2`` / ``nixfmt`` for ``just lint``.
   #
-  # This does NOT reach the actions of ``repro build`` / ``repro test``:
-  # they inherit the environment ``repro`` itself was started in. Started
-  # outside the dev shell (as ci-reprobuild.yml starts them), the bridge
-  # tests fail with "could not load: libwebp.so.7" and the cross-compile
-  # gate tests with "nim: command not found"; reprobuild has no ``libwebp``
-  # package to declare here.
+  # Under ``repro build`` / ``repro test`` it reaches the test RUN-edges
+  # (the members of ``test``) only, and only with reprobuild v0.2.25 or
+  # later (reprobuild ``d9195463b``; reprobuild-pm ``spec/CLI/test.md``
+  # § "The Dev Environment Of Run-Edges"). The BUILD (compile) edges keep
+  # the environment ``repro`` was started in, and so does every edge under
+  # an older reprobuild. A run-edge without it runs the WebP tests on the
+  # ffmpeg fallback (or skips their encoder arms) rather than failing:
+  # ``webp_libwebp_ffi`` loads libwebp at run time, and a binary that
+  # cannot load it still starts. The cross-compile gate tests, which start
+  # ``nim`` themselves, fail there with "nim: command not found".
+  # reprobuild has no ``libwebp`` package to declare in ``uses:``.
   devEnv:
     when not defined(windows):
       useFlakeDevShell()
@@ -631,7 +658,7 @@ package isonim_render_serve:
         # ``libfreya_nim_shim.so`` at run time with no ``LD_LIBRARY_PATH``
         # (harmless unused rpath on binaries that never load the shim).
         extraPassL = @["-Wl,-rpath," & freyaShimRpath],
-        extraInputs = @["src"],
+        extraInputs = @["src"] & spec.extraInputs,
         actionId = "isonim_render_serve.test_build." & stem)
 
     proc emitTestExecute(spec: RenderServeTestSpec;

@@ -93,12 +93,15 @@ switch("define", "withCodecWebP")
 # binary built through this repo (test suite, the standalone bridge
 # CLI, the per-backend launchers in ``isonim-examples``) prefers the
 # direct API call over the ~133 ms ffmpeg subprocess spawn that the
-# FUH-M4 audit measured. The runtime probe in
-# ``adapters/webp_libwebp_ffi.isLibwebpAvailable`` falls back to the
-# subprocess path when ``libwebp.dylib`` / ``libwebp.so.7`` can't be
-# loaded (e.g. minimal CI host without libwebp), so toggling this
-# off is rarely needed; the escape hatch is
-# ``--define:withInProcessWebP=false``.
+# FUH-M4 audit measured. ``adapters/webp_libwebp_ffi`` loads libwebp
+# at run time, on first use, so a binary built with this define starts
+# on a host without libwebp; its probe ``isLibwebpAvailable`` then
+# returns false and the encoder facade falls back to the subprocess
+# path (e.g. minimal CI host without libwebp). Toggling this off is
+# therefore rarely needed; the escape hatch is
+# ``--define:withInProcessWebP=false``. Which library file is loaded,
+# and the ``-d:isonimLibwebpPath=<file>`` override, are described in
+# that module's header.
 switch("define", "withInProcessWebP")
 
 ## Worktree-local nimcache: every Nim compile inside this checkout keeps its

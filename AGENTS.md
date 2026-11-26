@@ -77,6 +77,8 @@ tests/
   test_bridge_stub_frame_source.nim      # stub gradient delivers frames
   test_bridge_input_roundtrip.nim        # client I -> server InputSink
   test_protocol_violation_close.nim      # WS code 1002 on violation
+  test_webp_ffi_absent_library.nim       # no libwebp: starts, falls back
+  test_webp_ffi_absent_library.nims      # its config: libwebp path absent
 static/
   index.html                             # canvas client + input forwarding
 .github/workflows/ci.yml                 # lint + test
