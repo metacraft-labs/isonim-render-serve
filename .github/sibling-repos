@@ -43,15 +43,15 @@
 
 # Core: `isonim/...` plus the transitive deps isonim re-exports.
 isonim=f4a0b1763134140d5fd12c317bf1e33dad1bf514  # = repro.lock
-nim-everywhere=2a41b67a6c0d41cbb55359c702f300eb2696682f  # = repro.lock
+nim-everywhere=cc97d76aeca9a8dcf36d1324583f4f2dc1d45d32  # = repro.lock
 nim-stew=83eb1157963b7f49351dbdd858355fa990bbe23c  # nim-stew@master tip
 nim-faststreams=ce27581a3e881f782f482cb66dc5b07a02bd615e  # nim-faststreams@stable tip
 
 # Renderer adapters (RS-M2/M4/M5/M6). Each adapter module imports
 # `isonim_<backend>/renderer`; the Linux scaffolds compile without the native
 # shim, which is why these are compile-time paths and not run-time deps.
-isonim-gpui=7e34756b9ba1fb4a714a2c4130beeb371ac7f935  # = repro.lock
-isonim-freya=09ef57f527a121bf9f3dcf1ef6138d99009ecf14  # = repro.lock
+isonim-gpui=48836f802fe3f777e06ceccd29408ede2f913a3e  # = repro.lock
+isonim-freya=413f09feec5572371d03b7d82e2ee1c4585c7e05  # = repro.lock
 isonim-cocoa=6a378529eaa34cbc61aaeecf480cd31b9a970336  # = repro.lock
 # `isonim_android/renderer` lives under isonim-android/nim-lib/src, and the
 # broader package under isonim-android/src; config.nims adds both, one clone.
