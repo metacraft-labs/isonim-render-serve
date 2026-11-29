@@ -38,6 +38,14 @@
 import ./packet
 
 type
+  FrameNotReadyError* = object of CatchableError
+    ## Raised by a frame source's ``renderFrame`` when it has no frame it
+    ## can vouch for on this tick: for example a capture whose consecutive
+    ## passes kept drawing different pixels. It is not a failure of the
+    ## connection. The bridge sends nothing for the tick and asks again on
+    ## the next one, so the client keeps showing the last frame it got.
+    ## Any other exception from ``renderFrame`` is a real failure.
+
   AnyFrameSource* = ref object
     ## Polymorphic handle held by `BridgeConfig.frameSource`. Dispatch
     ## is via the two embedded closures; the rendered dimensions are

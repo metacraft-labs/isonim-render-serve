@@ -765,7 +765,21 @@ proc frameLoop(client: AsyncSocket; cfg: BridgeConfig;
     # M packet so idle frame streams do not churn manifests.
     if cfg.elementTree != nil:
       await sendElementTreeIfChanged(client, cfg, state)
-    let curr = cfg.frameSource.renderFrame()
+    # A source with no frame it can vouch for this tick raises
+    # FrameNotReadyError: nothing is sent, and the next tick asks again
+    # (the client keeps the last frame it received). The wait happens
+    # after the `try`, as `await` cannot run inside an `except` branch
+    # of an async proc.
+    var curr: Frame
+    var notReady = false
+    try:
+      curr = cfg.frameSource.renderFrame()
+    except FrameNotReadyError:
+      notReady = true
+    if notReady:
+      let skippedMs = int(inMilliseconds(getMonoTime() - tickStart))
+      await sleepAsync(max(1, cfg.frameIntervalMs - skippedMs))
+      continue
 
     # PSZ-M3 note 22: the source changed what it sends after the hello (a
     # renderer that fell back to the synthetic raster, on a headless error or
