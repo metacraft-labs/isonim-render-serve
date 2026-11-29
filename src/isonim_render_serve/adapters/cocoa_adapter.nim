@@ -680,6 +680,17 @@ when defined(macosx):
     # pass uses ``parentH`` to flip our top-down ``y`` into NSView's
     # bottom-up frame y. With ``parentH = h`` the root's NS-y is 0,
     # which is what we want for the capture target.
+    #
+    # The adapter owns these frames, so it first declares the subtree
+    # externally laid out. Otherwise each list (`ul` / `ol`, an
+    # NSStackView) arranges its rows itself, and the
+    # `layoutSubtreeIfNeeded` both capture helpers run before drawing
+    # replaces the frames set below with the stack's own layout (the
+    # first row took the whole list and the others collapsed to 0 px).
+    # Idempotent and cheap; repeated every frame so a root whose
+    # children were rebuilt since the last frame is covered too, while
+    # rows attached between frames inherit the mode on attach.
+    src.renderer.setExternallyLaidOut(src.root)
     layoutTreeForCapture(src.renderer, src.root, h, 0, 0, w, h)
     # M-EVP-14 Wave Y (Y-1): pin the global + per-view appearance to
     # NSAppearanceNameDarkAqua so NSPopUpButtonCell / NSMenu / NSSwitch
