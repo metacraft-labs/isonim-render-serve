@@ -305,6 +305,9 @@ type
       ## Files the compile reads besides ``src`` and the imported modules,
       ## declared on the BUILD edge: a per-test ``<stem>.nims`` that Nim
       ## loads beside the test's main module.
+    runtimeInputs: seq[string]
+      ## Checkout paths the test reads at RUN time, declared on its
+      ## EXECUTE edge (empty for a test that reads only its binary).
 
 const serialPoolName = "isonim_render_serve.bridge-serial"
 
@@ -379,6 +382,13 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
     binary: "build/test-bin/test_element_tree_delta_codec_roundtrip", pool: ""),
   RenderServeTestSpec(source: "tests/test_story_dispatch_sink.nim",
     binary: "build/test-bin/test_story_dispatch_sink", pool: ""),
+  # The retired-API gate: reads the checkout's sources and Markdown at run
+  # time (no socket, no child, no shim). Run in parallel.
+  RenderServeTestSpec(source: "tests/test_no_legacy_isonim_apis.nim",
+    binary: "build/test-bin/test_no_legacy_isonim_apis", pool: "",
+    runtimeInputs: @["src", "tests", "static", "scripts", "README.md",
+                     "AGENTS.md", "config.nims", "isonim_render_serve.nimble",
+                     "repro.nim"]),
   # --- In-process-only WebP encoder lifecycle -----------------------
   # Probes libwebp directly (in-process FFI, live in the dev shell); no
   # wall-clock assertion, so it stays unpooled/parallel.
@@ -674,6 +684,7 @@ package isonim_render_serve:
           actionId = "isonim_render_serve.test_execute." & stem,
           after = after,
           requiredBinaries = shimRuntime,
+          extraInputs = spec.runtimeInputs,
           pool = spec.pool,
           registerImplicitName = false)
       else:
@@ -681,6 +692,7 @@ package isonim_render_serve:
           actionId = "isonim_render_serve.test_execute." & stem,
           after = after,
           requiredBinaries = shimRuntime,
+          extraInputs = spec.runtimeInputs,
           registerImplicitName = false)
 
     # Every BUILD edge first, then the execute edges that are not budget
