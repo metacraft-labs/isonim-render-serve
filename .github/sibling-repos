@@ -52,7 +52,7 @@ nim-faststreams=ce27581a3e881f782f482cb66dc5b07a02bd615e  # nim-faststreams@stab
 # shim, which is why these are compile-time paths and not run-time deps.
 isonim-gpui=7e34756b9ba1fb4a714a2c4130beeb371ac7f935  # = repro.lock
 isonim-freya=09ef57f527a121bf9f3dcf1ef6138d99009ecf14  # = repro.lock
-isonim-cocoa=7414aa131428e8ff4e9954b6819166d6252a3202  # = repro.lock
+isonim-cocoa=6a378529eaa34cbc61aaeecf480cd31b9a970336  # = repro.lock
 # `isonim_android/renderer` lives under isonim-android/nim-lib/src, and the
 # broader package under isonim-android/src; config.nims adds both, one clone.
 isonim-android=6e9c4502bf16dd07ff99119e032380972a9506ff  # isonim-android@dev tip
