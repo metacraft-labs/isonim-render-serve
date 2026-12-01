@@ -437,6 +437,14 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
     binary: "build/test-bin/test_input_keyboard_roundtrip", pool: serialPoolName),
   RenderServeTestSpec(source: "tests/test_protocol_violation_close.nim",
     binary: "build/test-bin/test_protocol_violation_close", pool: serialPoolName),
+  # The bind policy: the loopback default read back from the bound socket,
+  # the refusal of a non-loopback address without an authentication check,
+  # that check gating plain and upgrade requests, and the CLI, which the
+  # test compiles from ``src`` at run time (so ``src`` and ``config.nims``
+  # are run-time inputs and ``nim`` a run-time tool).
+  RenderServeTestSpec(source: "tests/test_serve_binds_loopback_by_default.nim",
+    binary: "build/test-bin/test_serve_binds_loopback_by_default",
+    pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
   RenderServeTestSpec(source: "tests/test_v_packet_emission.nim",
     binary: "build/test-bin/test_v_packet_emission", pool: serialPoolName),
   RenderServeTestSpec(source: "tests/test_bridge_hello_static_frame_source.nim",

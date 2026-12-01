@@ -77,6 +77,8 @@ tests/
   test_bridge_stub_frame_source.nim      # stub gradient delivers frames
   test_bridge_input_roundtrip.nim        # client I -> server InputSink
   test_protocol_violation_close.nim      # WS code 1002 on violation
+  test_serve_binds_loopback_by_default.nim   # loopback default, refusal,
+                                             # authCheck, CLI
   test_webp_ffi_absent_library.nim       # no libwebp: starts, falls back
   test_webp_ffi_absent_library.nims      # its config: libwebp path absent
 static/
@@ -107,5 +109,16 @@ nim c -d:release -o:isonim-render-serve src/isonim_render_serve.nim
 # 2. Start the bridge with the stub gradient frame source.
 ./isonim-render-serve --port 8765 --static static
 
-# 3. Open http://localhost:8765/ in a browser.
+# 3. Open http://127.0.0.1:8765/ in a browser.
 ```
+
+The bridge listens on loopback (`127.0.0.1`) by default. `--address <ip>`
+names another interface, but listening on a non-loopback address requires
+an authentication check, which only a program embedding the bridge can
+configure: `BridgeConfig.authCheck`, a `proc (req: Request): bool` called
+for every HTTP request, the WebSocket upgrade included, before anything
+else handles it (`false` answers `403 Forbidden`, and no `hello` or frames
+are sent). The library ships no check of its own. The CLI therefore
+refuses any non-loopback `--address` and exits non-zero. `--port 0` asks
+the kernel for an ephemeral port; the "listening on" line reports the
+address and port that were actually bound.
