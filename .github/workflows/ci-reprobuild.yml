@@ -94,24 +94,18 @@ jobs:
           (cd ../isonim-freya && repro exec . -- just rust-build)
 
       - name: repro build
-        # Builds the conventional `build` collection declared in
-        # `repro.nim`. Verifies the primary shipping artefact (the
-        # recorder binary or extension) materialises through the
-        # reprobuild engine identically to `just build`.
+        # Builds everything in `repro.nim` except the `test` collection's
+        # execute edges: the server, and every suite at the release point
+        # and every suite of the Justfile's `tests` list at the debug point
+        # too. `just build` is this same command.
         run: dev-exec repro build
 
       - name: repro test
-        # Materialises the `test` collection.
+        # Runs the `test` collection: every suite at the release point, and
+        # the Justfile's `tests` list at the debug point as well. `just test`
+        # is this same command, so there is no separate `just build` /
+        # `just test` step: it would repeat this work.
         run: dev-exec repro test
-
-      - name: just build (cross-check)
-        # Re-runs the legacy `just build` path inside the same env so
-        # we catch silent divergences between `repro build` outputs
-        # and what the dev shell + Justfile produce today.
-        run: dev-exec just build
-
-      - name: just test (cross-check)
-        run: dev-exec just test
 
       # Diagnostics on failure. Three things below are load-bearing:
       #

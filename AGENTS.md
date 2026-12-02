@@ -47,16 +47,26 @@ D/M/P shape.
 ## Commands
 
 ```sh
-just build           # compile the bridge + every test as a smoke check
-just test            # run the integration suite
-just lint            # nim check + nixfmt --check
+just build           # repro build: the server + every suite (release + debug)
+just test            # repro test: every suite, release and debug
+just test-matrix     # the same release + debug matrix, run directly with nim
+just lint            # nim check + nixfmt --check + markdownlint
 just format          # nimpretty + nixfmt
 ```
 
-`just test` loads the GPUI and Freya renderer shims, which their own
+`just build` and `just test` run the Reprobuild graph in `repro.nim`, which
+takes a RunQuota lease for each action. The recipes that still call `nim`
+directly (`_matrix` and the `test-*` matrix recipes, `test-unit`,
+`test-integration`, `lint-nim`) put the `{{rq}}` prefix from `runquota.just`
+in front of each heavy command; it is empty where RunQuota is not installed.
+`just test-runquota-bridge` checks that every one of them really takes a
+lease.
+
+The tests load the GPUI and Freya renderer shims, which their own
 repositories build. Run `just rust-build` in `../isonim-gpui` and in
 `../isonim-freya` (each in its own dev shell) first; the Justfile's `_matrix`
-recipe explains how the tests then find each shim.
+recipe explains how the direct recipes then find each shim, and the header
+of `repro.nim` how the graph does.
 
 ## Project structure
 
