@@ -209,3 +209,161 @@ suite "RS-M3: diff-region encoder":
     # The encoded byte count must beat the full frame.
     let fullFrameBytes = 14 + 16 * 16 * 4
     check enc.len < fullFrameBytes
+
+  test "a change in any one channel is found at both ends of the range":
+    for ch in 0 .. 3:
+      let prev = makeSolidFrame(32, 16, 0x10, 0x20, 0x30, 0x40)
+      var curr = prev
+      curr.pixels[(3 * 32 + 2) * 4 + ch] = 0x99
+      curr.pixels[(3 * 32 + 13) * 4 + ch] = 0x99
+      let regions = computeDiffRegions(prev, curr)
+      check regions.len == 1
+      check regions[0].x == 2
+      check regions[0].y == 3
+      check regions[0].w == 12
+      check regions[0].h == 1
+
+  test "changes in the first and the last column are covered":
+    let prev = makeSolidFrame(32, 16, 0x00, 0x00, 0x00, 0xFF)
+    var left = prev
+    setPixel(left, 0, 4, 0xFF, 0xFF, 0xFF, 0xFF)
+    let l = computeDiffRegions(prev, left)
+    check l.len == 1
+    check l[0].x == 0
+    check l[0].w == 1
+    var right = prev
+    setPixel(right, 31, 4, 0xFF, 0xFF, 0xFF, 0xFF)
+    let r = computeDiffRegions(prev, right)
+    check r.len == 1
+    check r[0].x == 31
+    check r[0].w == 1
+    var both = prev
+    setPixel(both, 0, 4, 0xFF, 0xFF, 0xFF, 0xFF)
+    setPixel(both, 31, 4, 0xFF, 0xFF, 0xFF, 0xFF)
+    let b = computeDiffRegions(prev, both)
+    check b.len == 1
+    check b[0].x == 0
+    check b[0].w == 32
+
+  test "a change on the bottom row is covered":
+    let prev = makeSolidFrame(32, 16, 0x00, 0x00, 0x00, 0xFF)
+    var curr = prev
+    setPixel(curr, 3, 15, 0xFF, 0x00, 0x00, 0xFF)
+    let regions = computeDiffRegions(prev, curr)
+    check regions.len == 1
+    check regions[0].x == 3
+    check regions[0].y == 15
+    check regions[0].w == 1
+    check regions[0].h == 1
+    # A taller change that reaches the bottom row keeps its full height.
+    setPixel(curr, 3, 14, 0xFF, 0x00, 0x00, 0xFF)
+    let tall = computeDiffRegions(prev, curr)
+    check tall.len == 1
+    check tall[0].y == 14
+    check tall[0].h == 2
+
+  test "rows whose ranges share a column merge into their bounding box":
+    # Staircase: row 4 changes columns 2..5, row 5 columns 5..9 (column
+    # 5 is shared), row 6 columns 0..3 (overlaps the running 2..9).
+    let prev = makeSolidFrame(32, 16, 0x00, 0x00, 0x00, 0xFF)
+    var curr = prev
+    for x in 2 .. 5: setPixel(curr, x, 4, 0xFF, 0x00, 0x00, 0xFF)
+    for x in 5 .. 9: setPixel(curr, x, 5, 0x00, 0xFF, 0x00, 0xFF)
+    for x in 0 .. 3: setPixel(curr, x, 6, 0x00, 0x00, 0xFF, 0xFF)
+    let regions = computeDiffRegions(prev, curr)
+    check regions.len == 1
+    check regions[0].x == 0
+    check regions[0].y == 4
+    check regions[0].w == 10
+    check regions[0].h == 3
+
+  test "adjacent rows with disjoint ranges stay separate rectangles":
+    let prev = makeSolidFrame(32, 16, 0x00, 0x00, 0x00, 0xFF)
+    var curr = prev
+    for x in 0 .. 1: setPixel(curr, x, 4, 0xFF, 0x00, 0x00, 0xFF)
+    for x in 10 .. 12: setPixel(curr, x, 5, 0x00, 0xFF, 0x00, 0xFF)
+    let regions = computeDiffRegions(prev, curr)
+    check regions.len == 2
+    check regions[0].x == 0
+    check regions[0].y == 4
+    check regions[0].w == 2
+    check regions[0].h == 1
+    check regions[1].x == 10
+    check regions[1].y == 5
+    check regions[1].w == 3
+    check regions[1].h == 1
+
+  test "region pixels are the matching tile of the current frame":
+    # Every changed pixel is distinct, so a tile copied from the wrong
+    # row or column cannot match by accident.
+    let prev = makeSolidFrame(16, 16, 0x00, 0x00, 0x00, 0x00)
+    var curr = prev
+    for y in 6 .. 7:
+      for x in 5 .. 7:
+        setPixel(curr, x, y, byte(x), byte(y), byte(x * 16 + y), 0xFF)
+    let regions = computeDiffRegions(prev, curr)
+    check regions.len == 1
+    check regions[0].x == 5
+    check regions[0].y == 6
+    check regions[0].w == 3
+    check regions[0].h == 2
+    var expected: seq[byte]
+    for y in 6 .. 7:
+      for x in 5 .. 7:
+        expected.add @[byte(x), byte(y), byte(x * 16 + y), 0xFF]
+    check regions[0].pixels == expected
+
+  test "a diff costing exactly half the full frame stays a diff":
+    # 8x4 frame: full cost 8*4*4 = 128 bytes. A 5x2 change costs
+    # 4 (count) + 20 (rect header) + 5*2*4 = 64 bytes: exactly 50%,
+    # which does not exceed it.
+    let prev = makeSolidFrame(8, 4, 0x00, 0x00, 0x00, 0xFF)
+    var curr = prev
+    for y in 1 .. 2:
+      for x in 2 .. 6:
+        setPixel(curr, x, y, 0xFF, 0xFF, 0xFF, 0xFF)
+    let regions = computeDiffRegions(prev, curr)
+    check regions.len == 1
+    check regions[0].x == 2
+    check regions[0].y == 1
+    check regions[0].w == 5
+    check regions[0].h == 2
+    check not isFullFrameRegion(regions, 8, 4)
+
+  test "the cost check counts the count and rect headers":
+    # 11x2 frame: full cost 11*2*4 = 88 bytes. A 3x2 change costs
+    # 4 + 20 + 3*2*4 = 48 bytes, more than half of 88, so the encoder
+    # falls back to the whole frame, pixels and all. Leaving out
+    # either header would bring the cost to 44 or 28 bytes, at or
+    # under half.
+    let prev = makeSolidFrame(11, 2, 0x00, 0x00, 0x00, 0xFF)
+    var curr = prev
+    for y in 0 .. 1:
+      for x in 0 .. 2:
+        setPixel(curr, x, y, 0xFF, byte(x), byte(y), 0xFF)
+    let regions = computeDiffRegions(prev, curr)
+    check isFullFrameRegion(regions, 11, 2)
+    check regions[0].pixels == curr.pixels
+
+  test "isFullFrameRegion needs one region at the origin of full size":
+    let full = Region(x: 0, y: 0, w: 4, h: 3,
+                      pixels: newSeq[byte](4 * 3 * 4))
+    check isFullFrameRegion([full], 4, 3)
+    check not isFullFrameRegion([full, full], 4, 3)
+    check not isFullFrameRegion(newSeq[Region](), 4, 3)
+    check not isFullFrameRegion([full], 4, 4)
+    check not isFullFrameRegion([full], 5, 3)
+    var offY = full
+    offY.y = 1
+    check not isFullFrameRegion([offY], 4, 3)
+    var offX = full
+    offX.x = 1
+    check not isFullFrameRegion([offX], 4, 3)
+
+  test "toDirtyRects keeps x and y apart":
+    let r = Region(x: 2, y: 7, w: 1, h: 1, pixels: @[byte 1, 2, 3, 4])
+    let rects = toDirtyRects([r])
+    check rects.len == 1
+    check rects[0].x == 2
+    check rects[0].y == 7
+    check rects[0].pixels == @[byte 1, 2, 3, 4]
