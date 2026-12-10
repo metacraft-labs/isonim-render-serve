@@ -18,6 +18,12 @@
 ## the real `CocoaRenderer`, and the frames are read back from the live
 ## NSViews after `renderFrame`.
 ##
+## The task_app ViewModel answers each save on a later turn of the event
+## loop, so the test drives the loop itself (`settleWrites`) before it
+## looks for rows, as the app's run-loop pump does. nim-everywhere's
+## `onComplete` always queues its callback for the loop's next turn; a test
+## that never drains it sees no rows at all.
+##
 ## Gated `when defined(macosx)`; on other hosts it skips, as
 ## `test_cocoa_adapter_macos_only.nim` does.
 
@@ -25,6 +31,8 @@ import std/unittest
 
 when defined(macosx):
   import std/algorithm
+
+  import nim_everywhere/async_compat
 
   import isonim_cocoa/renderer
   import isonim_cocoa/appkit/autolayout as cocoa_autolayout
@@ -45,7 +53,26 @@ when defined(macosx):
     for i in 0 ..< r.childCount(node):
       collectRows(r, r.nthChild(node, i), acc)
 
-  proc buildThreeTaskApp(): tuple[r: CocoaRenderer; root: CocoaElement] =
+  const MaxSettleTurns = 1000
+    ## Event-loop turns `settleWrites` drives before it gives up. The
+    ## stand-in answers within a few turns; the bound only turns a write
+    ## that never settles into a failed check instead of a hang.
+
+  proc settleWrites(vm: TaskAppVM; tasks: int): bool =
+    ## Drive the event loop until every write has settled and the list
+    ## shows `tasks` tasks. The stand-in that `newTaskAppVM()` runs over
+    ## answers each save on a later turn, and the View adds a row only once
+    ## the refreshed list arrives. False when `MaxSettleTurns` turns were
+    ## not enough.
+    for _ in 0 ..< MaxSettleTurns:
+      if vm.pendingOps.val == 0 and vm.listState.val == TaskListState.ready and
+          vm.tasks.val.len == tasks:
+        return true
+      drainPlatformCallbacks()
+    false
+
+  proc buildThreeTaskApp(): tuple[r: CocoaRenderer; root: CocoaElement;
+                                  settled: bool] =
     let vm = newTaskAppVM()
     let root = cocoa_app.runTaskApp(vm)
     let r = CocoaRenderer()
@@ -53,11 +80,12 @@ when defined(macosx):
     for title in ["first", "second", "third"]:
       vm.setInputText(title)
       r.fireEvent(s.addBtn, "click")
-    (r, root)
+    (r, root, settleWrites(vm, 3))
 
   template checkRowsAfterCapture(path: CocoaCapturePath) =
     ## A template, not a proc, so each `check` fails the enclosing test.
-    let (r, root) = buildThreeTaskApp()
+    let (r, root, settled) = buildThreeTaskApp()
+    check settled
     var rows: seq[CocoaElement] = @[]
     collectRows(r, root, rows)
     check rows.len == 3
