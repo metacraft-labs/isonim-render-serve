@@ -14,6 +14,34 @@ import std/[json, unittest]
 
 import isonim_render_serve
 
+proc u32le(v: uint32): seq[byte] =
+  @[byte(v and 0xFF), byte((v shr 8) and 0xFF),
+    byte((v shr 16) and 0xFF), byte((v shr 24) and 0xFF)]
+
+proc rawF(flags: uint8; width, height: uint32;
+          payload: seq[byte]): seq[byte] =
+  ## Hand-built F packet whose header `length` matches `payload`.
+  result = @[byte('F'), flags]
+  result.add u32le(width)
+  result.add u32le(height)
+  result.add u32le(uint32(payload.len))
+  result.add payload
+
+proc rawRect(x, y, w, h, length: uint32; pixels: seq[byte]): seq[byte] =
+  ## One diff-payload rect: header fields as given, then `pixels`.
+  result = u32le(x)
+  result.add u32le(y)
+  result.add u32le(w)
+  result.add u32le(h)
+  result.add u32le(length)
+  result.add pixels
+
+proc rawText(tag: char; body: string): seq[byte] =
+  ## Hand-built M / I packet: tag + u32 LE length + body bytes.
+  result = @[byte(tag)]
+  result.add u32le(uint32(body.len))
+  for ch in body: result.add byte(ch)
+
 suite "isonim-render-serve: F/M/I codec":
 
   test "F full-frame byte layout (header offsets)":
@@ -213,3 +241,184 @@ suite "isonim-render-serve: F/M/I codec":
     let bogus = @[byte('X'), 0, 0, 0, 0]
     expect PacketProtocolError:
       discard decodeMeta(bogus)
+
+  test "F flag byte: bit 0 is isDiff, bit 1 is isVideo":
+    check encodeFrameFlags(FrameFlags()) == 0x00'u8
+    check encodeFrameFlags(FrameFlags(isDiff: true)) == 0x01'u8
+    check encodeFrameFlags(FrameFlags(isVideo: true)) == 0x02'u8
+    check encodeFrameFlags(FrameFlags(isDiff: true, isVideo: true)) == 0x03'u8
+    check decodeFrameFlags(0x00'u8) == FrameFlags()
+    check decodeFrameFlags(0x01'u8) == FrameFlags(isDiff: true)
+    check decodeFrameFlags(0x02'u8) == FrameFlags(isVideo: true)
+    check decodeFrameFlags(0x03'u8) == FrameFlags(isDiff: true, isVideo: true)
+
+  test "F every reserved flag bit (2..7) raises PacketProtocolError":
+    for bit in 2 .. 7:
+      expect PacketProtocolError:
+        discard decodeFrameFlags(uint8(1 shl bit))
+      expect PacketProtocolError:
+        discard decodeFrame(rawF(uint8(1 shl bit), 0, 0, @[]))
+
+  test "F flag byte follows the frame kind, not the flags field":
+    let diff = Frame(kind: fkDiff, flags: FrameFlags(isDiff: false),
+                     width: 4, height: 4, rects: @[])
+    check encodeFrame(diff)[1] == 0x01'u8
+    let full = Frame(kind: fkFull, flags: FrameFlags(isDiff: true),
+                     width: 1, height: 1, pixels: @[byte 1, 2, 3, 4])
+    check encodeFrame(full)[1] == 0x00'u8
+
+  test "F u32 fields are little-endian over all four bytes":
+    # A zero-height full frame has an empty payload, so its width can
+    # use every byte of the u32 without allocating pixels.
+    let wide = Frame(kind: fkFull, width: 0x0A0B0C0D, height: 0,
+                     pixels: @[])
+    let enc = encodeFrame(wide)
+    check enc[2 .. 5] == @[byte 0x0D, 0x0C, 0x0B, 0x0A]
+    check decodeFrame(enc).width == 0x0A0B0C0D
+    # Diff rect coordinates are not bounded by the frame size on the
+    # wire; every byte of each u32 must survive the round trip.
+    let r = DirtyRect(x: 0x01020304, y: 0x7F00FF01, w: 1, h: 1,
+                      pixels: @[byte 9, 8, 7, 6])
+    let f = Frame(kind: fkDiff, width: 1, height: 1, rects: @[r])
+    let dec = decodeFrame(encodeFrame(f))
+    check dec.rects[0].x == 0x01020304
+    check dec.rects[0].y == 0x7F00FF01
+
+  test "F diff rect keeps distinct width and height":
+    let r = DirtyRect(x: 1, y: 2, w: 3, h: 1, pixels: newSeq[byte](12))
+    let f = Frame(kind: fkDiff, width: 8, height: 8, rects: @[r])
+    let dec = decodeFrame(encodeFrame(f))
+    check dec.rects[0].w == 3
+    check dec.rects[0].h == 1
+    let tall = DirtyRect(x: 1, y: 2, w: 1, h: 3, pixels: newSeq[byte](12))
+    let dec2 = decodeFrame(encodeFrame(
+      Frame(kind: fkDiff, width: 8, height: 8, rects: @[tall])))
+    check dec2.rects[0].w == 1
+    check dec2.rects[0].h == 3
+
+  test "encodeFrame rejects pixel buffers of the wrong length":
+    expect PacketProtocolError:
+      discard encodeFrame(Frame(kind: fkFull, width: 1, height: 1,
+                                pixels: newSeq[byte](8)))
+    expect PacketProtocolError:
+      discard encodeFrame(Frame(kind: fkFull, width: 1, height: 1,
+                                pixels: newSeq[byte](3)))
+    expect PacketProtocolError:
+      discard encodeFrame(Frame(kind: fkDiff, width: 4, height: 4,
+        rects: @[DirtyRect(x: 0, y: 0, w: 1, h: 1,
+                           pixels: newSeq[byte](8))]))
+
+  test "F header-only packet (0x0 full frame) is the shortest valid one":
+    let enc = encodeFrame(Frame(kind: fkFull, width: 0, height: 0,
+                                pixels: @[]))
+    check enc.len == 14
+    let dec = decodeFrame(enc)
+    check dec.kind == fkFull
+    check dec.pixels.len == 0
+
+  test "F buffers shorter than the 14-byte header raise":
+    let full = encodeFrame(Frame(kind: fkFull, width: 0, height: 0,
+                                 pixels: @[]))
+    for n in 0 ..< 14:
+      expect PacketProtocolError:
+        discard decodeFrame(full[0 ..< n])
+
+  test "F decode rejects a wrong tag byte":
+    var bytes = rawF(0, 0, 0, @[])
+    bytes[0] = byte('M')
+    expect PacketProtocolError:
+      discard decodeFrame(bytes)
+
+  test "F decode rejects bytes beyond the header's length":
+    var bytes = rawF(0, 1, 1, @[byte 1, 2, 3, 4])
+    bytes.add 0
+    expect PacketProtocolError:
+      discard decodeFrame(bytes)
+
+  test "F full frame whose length disagrees with width*height*4 raises":
+    # The header length matches the buffer, but not the dimensions.
+    expect PacketProtocolError:
+      discard decodeFrame(rawF(0, 2, 2, newSeq[byte](12)))
+    expect PacketProtocolError:
+      discard decodeFrame(rawF(0, 1, 1, newSeq[byte](8)))
+
+  test "F diff payload shorter than its u32 count raises":
+    for n in 0 .. 3:
+      expect PacketProtocolError:
+        discard decodeFrame(rawF(0x01, 4, 4, newSeq[byte](n)))
+
+  test "F diff rect header cut short raises":
+    var payload = u32le(1)
+    payload.add newSeq[byte](12) # 12 of the 20 header bytes
+    expect PacketProtocolError:
+      discard decodeFrame(rawF(0x01, 4, 4, payload))
+
+  test "F diff rect with an empty pixel block may end the packet":
+    var payload = u32le(2)
+    payload.add rawRect(0, 0, 1, 1, 4, @[byte 1, 2, 3, 4])
+    payload.add rawRect(3, 3, 0, 0, 0, @[])
+    let dec = decodeFrame(rawF(0x01, 4, 4, payload))
+    check dec.rects.len == 2
+    check dec.rects[0].pixels == @[byte 1, 2, 3, 4]
+    check dec.rects[1].w == 0
+    check dec.rects[1].pixels.len == 0
+
+  test "F diff rect length must equal w*h*4":
+    var payload = u32le(1)
+    payload.add rawRect(0, 0, 1, 1, 8, newSeq[byte](8))
+    expect PacketProtocolError:
+      discard decodeFrame(rawF(0x01, 4, 4, payload))
+
+  test "F diff rect pixels cut short raise":
+    var payload = u32le(1)
+    payload.add rawRect(0, 0, 1, 1, 4, @[byte 1, 2])
+    expect PacketProtocolError:
+      discard decodeFrame(rawF(0x01, 4, 4, payload))
+
+  test "F diff payload with bytes after the last rect raises":
+    var payload = u32le(0)
+    payload.add @[byte 0, 0, 0, 0]
+    expect PacketProtocolError:
+      discard decodeFrame(rawF(0x01, 4, 4, payload))
+    var payload1 = u32le(1)
+    payload1.add rawRect(0, 0, 1, 1, 4, @[byte 1, 2, 3, 4])
+    payload1.add 0
+    expect PacketProtocolError:
+      discard decodeFrame(rawF(0x01, 4, 4, payload1))
+
+  test "I packet byte layout (tag + LE length)":
+    let ipkt = InputPacket(json: "{\"type\":\"focus\",\"focused\":true}")
+    let enc = encodeInput(ipkt)
+    check enc == rawText('I', ipkt.json)
+
+  test "M and I decode reject short, mistagged and overlong buffers":
+    for n in 0 .. 4:
+      expect PacketProtocolError:
+        discard decodeMeta(rawText('M', "")[0 ..< n])
+      expect PacketProtocolError:
+        discard decodeInput(rawText('I', "")[0 ..< n])
+    check decodeMeta(rawText('M', "")).json == ""
+    check decodeInput(rawText('I', "")).json == ""
+    expect PacketProtocolError:
+      discard decodeInput(rawText('M', "{}"))
+    expect PacketProtocolError:
+      discard decodeMeta(rawText('M', "{}") & @[byte('x')])
+    expect PacketProtocolError:
+      discard decodeInput(rawText('I', "{}") & @[byte('x')])
+    expect PacketProtocolError:
+      discard decodeMeta(rawText('M', "{}")[0 .. 5])
+    expect PacketProtocolError:
+      discard decodeInput(rawText('I', "{}")[0 .. 5])
+
+  test "peekPacketKind rejects an empty buffer":
+    expect PacketProtocolError:
+      discard peekPacketKind(newSeq[byte]())
+
+  test "bytesToString / stringToBytes are exact inverses":
+    let bytes = @[byte('F'), 0x00, 0xFF, 0x7F, byte('I')]
+    let s = bytesToString(bytes)
+    check s.len == 5
+    check s[0] == 'F'
+    check s[4] == 'I'
+    check stringToBytes(s) == bytes
+    check stringToBytes("MI") == @[byte('M'), byte('I')]
