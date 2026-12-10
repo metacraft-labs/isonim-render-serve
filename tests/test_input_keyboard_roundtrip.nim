@@ -189,3 +189,16 @@ suite "EPP-M7: keyboard event schema + bridge dispatch":
     check inner.events.len == 2
     check inner.events[0].kind == iekMouse
     check inner.events[1].kind == iekKeyboard
+
+  test "encodeKeyboardJson writes each field from its own argument":
+    let body = encodeKeyboardJson(kbaUp, "k", "KeyK", "t",
+                                  Modifiers(ctrl: true, alt: false,
+                                            shift: false, meta: true))
+    check body == "{\"type\":\"keyboard\",\"action\":\"up\"," &
+                  "\"key\":\"k\",\"code\":\"KeyK\",\"text\":\"t\"," &
+                  "\"modifiers\":{\"ctrl\":true,\"shift\":false," &
+                  "\"alt\":false,\"meta\":true}}"
+    let body2 = encodeKeyboardJson(kbaDown, "", "", "",
+                                   Modifiers(shift: true, alt: true))
+    check body2.contains("\"modifiers\":{\"ctrl\":false,\"shift\":true," &
+                         "\"alt\":true,\"meta\":false}")
