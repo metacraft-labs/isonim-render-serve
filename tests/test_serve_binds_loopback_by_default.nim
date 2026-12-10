@@ -13,8 +13,11 @@
 ##      `serve` with `NonLoopbackBindError` (the type is checked, so a bind
 ##      failure cannot pass for a refusal), and nothing is bound: the port
 ##      is still free afterwards. A positive control shows the probe does
-##      see a port the bridge holds. Other loopback forms (`127.0.0.2`,
-##      `localhost`, `::1` where available) start without a check.
+##      see a port the bridge holds. Other loopback forms (`127.0.0.2`
+##      where the host can bind it, `localhost`, `::1` where available)
+##      start without a check. Where the host cannot bind `127.0.0.2`
+##      (macOS), `listen` must still not refuse it: only the bind's own
+##      `EADDRNOTAVAIL` is accepted there, never `NonLoopbackBindError`.
 ##   3. With an `authCheck` configured, a non-loopback address is accepted,
 ##      and the check decides every request: `false` answers 403 to a plain
 ##      HTTP request and to a WebSocket upgrade (no `101`, no `hello`, no
@@ -34,6 +37,9 @@ import std/[asyncdispatch, asynchttpserver, asyncnet, base64, json, net, os,
 
 import isonim_render_serve
 import ./ws_test_client
+
+when not defined(windows):
+  from std/posix import EADDRNOTAVAIL
 
 const
   ReplyTimeoutMs = 10_000
@@ -75,6 +81,20 @@ proc ipv6LoopbackAvailable(): bool =
   ## Whether this host can bind `::1` at all (IPv6 may be disabled).
   try:
     result = portIsFree(Port(0), "::1", Domain.AF_INET6)
+  except CatchableError:
+    result = false
+
+const SecondLoopbackV4 = "127.0.0.2"
+  ## A loopback address in 127.0.0.0/8 other than 127.0.0.1.
+
+proc secondLoopbackV4Available(): bool =
+  ## Whether this host can bind `SecondLoopbackV4` at all. Linux routes all
+  ## of 127.0.0.0/8 to the loopback interface, so the bind succeeds. macOS
+  ## configures only 127.0.0.1 on `lo0` unless an alias is added
+  ## (`ifconfig lo0 alias 127.0.0.2`), so there `bind` fails with
+  ## `EADDRNOTAVAIL`, whatever the bridge's own address policy says.
+  try:
+    result = portIsFree(Port(0), SecondLoopbackV4)
   except CatchableError:
     result = false
 
@@ -250,10 +270,15 @@ suite "isonim-render-serve: binds loopback by default":
       skip()
     else:
       # Other loopback forms need no check either; each is read back from
-      # the bound socket. Linux routes all of 127.0.0.0/8 to loopback;
-      # `::1` is tried only when the host has IPv6 loopback.
-      var forms = @[("127.0.0.2", "127.0.0.2"), ("localhost", "127.0.0.1"),
-                    ("LOCALHOST", "127.0.0.1")]
+      # the bound socket. Linux routes all of 127.0.0.0/8 to loopback, but
+      # macOS configures only 127.0.0.1 on `lo0`, so `127.0.0.2` joins the
+      # list only where the host can bind it, and `::1` only where the host
+      # has IPv6 loopback.
+      check isLoopbackAddress(SecondLoopbackV4)
+      let secondV4 = secondLoopbackV4Available()
+      var forms = @[("localhost", "127.0.0.1"), ("LOCALHOST", "127.0.0.1")]
+      if secondV4:
+        forms.add((SecondLoopbackV4, SecondLoopbackV4))
       if ipv6LoopbackAvailable():
         forms.add(("::1", "::1"))
       for (address, expected) in forms:
@@ -264,6 +289,34 @@ suite "isonim-render-serve: binds loopback by default":
         server.listen()
         check server.boundAddress() == expected
         check int(server.boundPort()) != 0
+        server.close()
+      if not secondV4:
+        # The host cannot bind `127.0.0.2` (macOS), yet the bridge must not
+        # refuse it for lack of an auth check. Tell the bridge's refusal
+        # (`NonLoopbackBindError`, raised before any socket exists) apart
+        # from the kernel's bind failure (`OSError`, `EADDRNOTAVAIL`): only
+        # the latter is accepted.
+        checkpoint("address: " & SecondLoopbackV4 & " (not bindable here)")
+        var cfg = makeStubConfig(0)
+        cfg.address = SecondLoopbackV4
+        try:
+          requireBindAllowed(cfg)
+        except NonLoopbackBindError as e:
+          checkpoint("requireBindAllowed refused: " & e.msg)
+          fail()
+        let server = newServer(cfg)
+        try:
+          server.listen()
+          # The probe said no but the bind worked: hold it to the same
+          # read-back as the forms above.
+          check server.boundAddress() == SecondLoopbackV4
+          check int(server.boundPort()) != 0
+        except NonLoopbackBindError as e:
+          checkpoint("listen refused: " & e.msg)
+          fail()
+        except OSError as e:
+          checkpoint("bind failed: " & e.msg)
+          check e.errorCode == EADDRNOTAVAIL
         server.close()
 
   test "test_serve_non_loopback_with_auth_check_gates_every_request":
