@@ -621,8 +621,8 @@ package isonim_render_serve:
   # ``just build`` / ``just test`` through it) activates the flake's dev
   # shell, as the isonim-gpui and isonim-freya recipes do. Those recipes
   # need more than the ``uses:`` toolchain: ``libwebp`` on the loader path
-  # for the in-process WebP encoder, ``nim`` on PATH for the cross-compile
-  # gate tests, and ``markdownlint-cli2`` / ``nixfmt`` for ``just lint``.
+  # for the in-process WebP encoder, and ``markdownlint-cli2`` / ``nixfmt``
+  # for ``just lint``.
   #
   # Under ``repro build`` / ``repro test`` it reaches the test RUN-edges
   # (the members of ``test``) only, and only with reprobuild v0.2.25 or
@@ -632,8 +632,8 @@ package isonim_render_serve:
   # an older reprobuild. A run-edge without it runs the WebP tests on the
   # ffmpeg fallback (or skips their encoder arms) rather than failing:
   # ``webp_libwebp_ffi`` loads libwebp at run time, and a binary that
-  # cannot load it still starts. The cross-compile gate tests, which start
-  # ``nim`` themselves, fail there with "nim: command not found".
+  # cannot load it still starts. The cross-compile gate tests start the
+  # compiler that built them, so they need no ``nim`` on PATH.
   # reprobuild has no ``libwebp`` package to declare in ``uses:``.
   devEnv:
     when not defined(windows):
