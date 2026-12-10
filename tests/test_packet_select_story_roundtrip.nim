@@ -206,7 +206,7 @@ suite "isonim-render-serve: RS-M12 I-packet sub-kinds":
       storyName: "N", storyKind: "K", storyId: "G / N",
       properties: props)
     let dec = decodeInputEvent(encodeInputEvent(ev))
-    check dec.properties != nil
+    check not dec.properties.isNil
     check dec.properties{"dark"}.getBool(false) == true
 
   test "encodeInputEvent keeps apply-mutation scope and a nil value":
@@ -216,7 +216,7 @@ suite "isonim-render-serve: RS-M12 I-packet sub-kinds":
     check dec.kind == iekApplyMutation
     check dec.mutationTarget == "t"
     check dec.mutationKey == "k"
-    check dec.mutationValue != nil and dec.mutationValue.kind == JNull
+    check not dec.mutationValue.isNil and dec.mutationValue.kind == JNull
     check dec.mutationScope == msShared
 
   test "apply-mutation encoder writes a nil value as null":
