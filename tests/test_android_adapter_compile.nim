@@ -72,6 +72,21 @@
 ##      ungating (which would break the Linux build the moment the
 ##      macOS engineer's branch lands) is caught.
 ##
+## **Which compiler the gate starts.** The `nim check` child process is
+## the compiler that built this test binary (`nimExe` below,
+## `getCurrentCompilerExe()` evaluated at compile time), not whatever
+## `nim` happens to be on `PATH` when the binary runs. Nothing promises a
+## `nim` on the `PATH` of a `repro test` run-edge: `uses:` tool
+## directories reach the compile actions, not the test's children; on
+## Linux and macOS the run-edge has the flake dev shell only under a
+## reprobuild that applies `devEnv:` to run-edges, and on Windows
+## `repro.nim` names no dev environment at all. Where `nim` was missing,
+## a bare `nim` failed with exit code 127 (Linux, macOS) or `OSError`
+## ("Requested command not found", Windows) before any assertion about
+## the adapters was reached. Starting the building compiler removes that
+## environment dependency on every platform, and checks the adapters
+## with the same Nim compiler the rest of the suite was built with.
+##
 ## See also `isonim-render-stream.status.org` § RS-M6 for the
 ## milestone's hand-off checklist.
 
@@ -83,6 +98,10 @@ const
   # invoked from (Justfile recipes `cd` into the repo first; manual
   # `nim c -r` invocations might not).
   repoRoot = currentSourcePath().parentDir.parentDir
+  # The compiler that is compiling this file, quoted for the shell that
+  # `execCmdEx` starts (its path may contain spaces, e.g. on Windows).
+  # See the module header for why this is not a bare `nim`.
+  nimExe = getCurrentCompilerExe().quoteShell
   androidAdapterPath =
     repoRoot / "src" / "isonim_render_serve" / "adapters" / "android_adapter.nim"
   androidInputAdapterPath =
@@ -99,7 +118,7 @@ suite "RS-M6: Android adapter cross-compile gate (Linux-side)":
     ## either `-d:mockJni` or `-d:commandBuffer`. If
     ## `AndroidRenderer`'s public API drifts (e.g. `fireEvent`
     ## changes shape), this gate catches it from this Linux host.
-    let cmd = "nim check --os:android --mm:orc " &
+    let cmd = nimExe & " check --os:android --mm:orc " &
               "-d:mockJni " &
               "--styleCheck:usages --styleCheck:error " &
               "--path:" & (repoRoot / "src") & " " &
@@ -116,7 +135,7 @@ suite "RS-M6: Android adapter cross-compile gate (Linux-side)":
     ## Same idea for the input adapter. `r.fireEvent` is gated
     ## `when defined(android)` inside `submit`, so the Android
     ## path is exercised here (and only here on the Linux host).
-    let cmd = "nim check --os:android --mm:orc " &
+    let cmd = nimExe & " check --os:android --mm:orc " &
               "-d:mockJni " &
               "--styleCheck:usages --styleCheck:error " &
               "--path:" & (repoRoot / "src") & " " &
