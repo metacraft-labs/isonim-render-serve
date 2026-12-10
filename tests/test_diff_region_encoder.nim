@@ -277,6 +277,41 @@ suite "RS-M3: diff-region encoder":
     check regions[0].w == 10
     check regions[0].h == 3
 
+  test "rows whose ranges touch merge into one rectangle":
+    # Row 4 changes columns 0..2 and row 5 columns 3..5: no column is
+    # shared, but column 3 is right next to column 2, so the ranges
+    # touch and the two rows merge into their 6x2 bounding box.
+    let prev = makeSolidFrame(32, 16, 0x00, 0x00, 0x00, 0xFF)
+    var curr = prev
+    for x in 0 .. 2: setPixel(curr, x, 4, 0xFF, 0x00, 0x00, 0xFF)
+    for x in 3 .. 5: setPixel(curr, x, 5, 0x00, 0xFF, 0x00, 0xFF)
+    let regions = computeDiffRegions(prev, curr)
+    check regions.len == 1
+    check regions[0].x == 0
+    check regions[0].y == 4
+    check regions[0].w == 6
+    check regions[0].h == 2
+    # The same rows mirrored: the lower range touches from the left.
+    var mirrored = prev
+    for x in 3 .. 5: setPixel(mirrored, x, 4, 0xFF, 0x00, 0x00, 0xFF)
+    for x in 0 .. 2: setPixel(mirrored, x, 5, 0x00, 0xFF, 0x00, 0xFF)
+    let m = computeDiffRegions(prev, mirrored)
+    check m.len == 1
+    check m[0].x == 0
+    check m[0].y == 4
+    check m[0].w == 6
+    check m[0].h == 2
+    # One unchanged column between the ranges: they do not touch.
+    var gap = prev
+    for x in 0 .. 2: setPixel(gap, x, 4, 0xFF, 0x00, 0x00, 0xFF)
+    for x in 4 .. 6: setPixel(gap, x, 5, 0x00, 0xFF, 0x00, 0xFF)
+    let g = computeDiffRegions(prev, gap)
+    check g.len == 2
+    check g[0].x == 0
+    check g[0].w == 3
+    check g[1].x == 4
+    check g[1].w == 3
+
   test "adjacent rows with disjoint ranges stay separate rectangles":
     let prev = makeSolidFrame(32, 16, 0x00, 0x00, 0x00, 0xFF)
     var curr = prev
