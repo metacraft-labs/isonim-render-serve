@@ -219,7 +219,10 @@ suite "isonim-render-serve: binds loopback by default":
       let probeV6 = ipv6LoopbackAvailable()
       for address in NonLoopbackForms:
         checkpoint("address: \"" & address & "\"")
-        let port = Port(pickPort())
+        # The port must start free on every family checked below, or a
+        # port another process holds on IPv6 would fail the "still free"
+        # check although the bridge bound nothing.
+        let port = Port(pickPortFreeOn(ipv6 = probeV6))
         var cfg = makeStubConfig(int(port))
         cfg.address = address
         let server = newServer(cfg)

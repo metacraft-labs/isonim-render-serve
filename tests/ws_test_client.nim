@@ -36,6 +36,59 @@ proc pickPort*(): int =
   s.close()
   int(p)
 
+proc portBindable(port: Port; address: string; domain: Domain): bool =
+  ## Whether a fresh socket can bind `address:port` right now. No
+  ## SO_REUSEADDR, so any socket holding the port on an overlapping
+  ## address makes it fail.
+  let s = newSocket(domain)
+  try:
+    s.bindAddr(port, address)
+    result = true
+  except OSError:
+    result = false
+  finally:
+    s.close()
+
+const PickPortFreeOnAttempts* = 64
+  ## How many ports `pickPortFreeOn` tries before it gives up. The kernel
+  ## already hands out a port free on both families, so the re-check below
+  ## rarely fails; the bound only turns a host with no such port into an
+  ## error instead of a loop.
+
+proc pickDualStackPort(): Port =
+  ## Bind a socket to port 0 on the IPv6 wildcard and read the port back.
+  ## On Linux and macOS the socket is dual-stack by default (IPV6_V6ONLY
+  ## off), so it conflicts with a holder of the port on either family, and
+  ## the kernel picks a port free on both. Where the default differs, the
+  ## caller's re-check of both families still decides.
+  let s = newSocket(Domain.AF_INET6)
+  try:
+    s.bindAddr(Port(0), "::")
+    result = s.getLocalAddr()[1]
+  finally:
+    s.close()
+
+proc pickPortFreeOn*(ipv6: bool;
+                     attempts = PickPortFreeOnAttempts): int =
+  ## `pickPort`, for a test that later asserts the port is still free on
+  ## every address family it checks. `pickPort` proves the port free on
+  ## the IPv4 wildcard only. IPv4 and IPv6 ports are separate namespaces,
+  ## so another process on the host can already hold that port on IPv6,
+  ## and a later "still free on `::`" check would then fail although the
+  ## code under test bound nothing. Retrying `pickPort` does not help: the
+  ## kernel can keep handing back the same port. With `ipv6`, the kernel
+  ## picks the port for a dual-stack socket instead, and the port is
+  ## returned only once binds on both the IPv4 (`0.0.0.0`) and the IPv6
+  ## (`::`) wildcard succeed. Raises `OSError` when `attempts` ports were
+  ## not enough.
+  for _ in 0 ..< attempts:
+    let p = if ipv6: pickDualStackPort() else: Port(pickPort())
+    if portBindable(p, "0.0.0.0", Domain.AF_INET) and
+        (not ipv6 or portBindable(p, "::", Domain.AF_INET6)):
+      return int(p)
+  raise newException(OSError, "pickPortFreeOn: no port free on both " &
+    "the IPv4 and the IPv6 wildcard after " & $attempts & " attempts")
+
 proc randMaskKey*(): array[4, byte] =
   for i in 0 ..< 4: result[i] = byte(rand(0 .. 255))
 
