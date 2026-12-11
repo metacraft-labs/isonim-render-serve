@@ -28,7 +28,7 @@
 #     contended run (counting live stub processes), not read from a log.
 #
 # WHAT IS MOCKED, AND WHY. `nim` is a STUB executable placed first on PATH.
-# The real recipes compile and run 27 suites per matrix point, several of them
+# The real recipes compile and run 28 suites per matrix point, several of them
 # against renderer shims built by other repositories; running them twice over
 # to measure scheduling would measure the compiler. The property under test is
 # which commands the Justfile hands to the bridge and that the bridge bounds
@@ -211,10 +211,10 @@ run_recipe() {
 # --- 1. every bridged recipe, one at a time: each heavy command has a lease ---
 # recipe|its arguments|how many stub commands it must start
 cases=(
-  "_matrix|orc release on|27"
-  "lint-nim||28"
+  "_matrix|orc release on|28"
+  "lint-nim||29"
   "test-unit||4"
-  "test-integration||12"
+  "test-integration||13"
 )
 for c in "${cases[@]}"; do
   IFS='|' read -r recipe args want <<<"${c}"
