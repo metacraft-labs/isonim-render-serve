@@ -473,11 +473,18 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
     binary: "build/test-bin/test_bridge_frame_not_ready", pool: serialPoolName),
   # The bind policy: the loopback default read back from the bound socket,
   # the refusal of a non-loopback address without an authentication check,
-  # that check gating plain and upgrade requests, and the CLI, which the
-  # test compiles from ``src`` at run time (so ``src`` and ``config.nims``
-  # are run-time inputs and ``nim`` a run-time tool).
+  # that check gating plain and upgrade requests, the origins listed as
+  # allowed, and the CLI, which the test compiles from ``src`` at run time
+  # (so ``src`` and ``config.nims`` are run-time inputs and ``nim`` a
+  # run-time tool).
   RenderServeTestSpec(source: "tests/test_serve_binds_loopback_by_default.nim",
     binary: "build/test-bin/test_serve_binds_loopback_by_default",
+    pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
+  # The origin check: an upgrade from a page the bridge was not started for
+  # is refused, by the library and by the CLI, which the test also compiles
+  # from ``src`` at run time (the same run-time inputs as above).
+  RenderServeTestSpec(source: "tests/test_bridge_refuses_foreign_origin.nim",
+    binary: "build/test-bin/test_bridge_refuses_foreign_origin",
     pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
   RenderServeTestSpec(source: "tests/test_v_packet_emission.nim",
     binary: "build/test-bin/test_v_packet_emission", pool: serialPoolName),
@@ -595,6 +602,7 @@ const justfileMatrixSuites = [
   "tests/test_bridge_input_roundtrip.nim",
   "tests/test_protocol_violation_close.nim",
   "tests/test_serve_binds_loopback_by_default.nim",
+  "tests/test_bridge_refuses_foreign_origin.nim",
   "tests/test_gpui_adapter_renderframe.nim",
   "tests/test_gpui_adapter_streams_task_app.nim",
   "tests/test_gpui_input_routes_to_fireevent.nim",

@@ -24,6 +24,14 @@
 ##      loopback "listening on" line.
 ##   5. `isLoopbackAddress` accepts 127.0.0.0/8, `::1` and `localhost`, and
 ##      nothing else.
+##   6. The pages that may open the WebSocket: the bridge's own origins
+##      follow the address and port read back from the socket, a listed
+##      origin (`allowedOrigins`, the CLI's `--allow-origin`) is admitted in
+##      whatever spelling names it, an unlisted one is refused, and an entry
+##      that is not an origin is refused by `listen`, `serve` and the CLI
+##      before anything is bound. `normalizeOrigin` gives an origin the form
+##      a browser sends. (That a default bridge refuses a foreign page at
+##      all is `test_bridge_refuses_foreign_origin`.)
 ##
 ## Real stack, no mocks: the production bridge in-process with the stub
 ## frame source (no renderer shim), real sockets, the shared hand-rolled
@@ -119,6 +127,25 @@ proc wsUpgradeRaw(port: Port): string =
                          encode("0123456789abcdef") & "\r\n" &
                          "Sec-WebSocket-Version: 13\r\n\r\n",
                    untilClose = false)
+
+proc wsUpgradeFrom(port: Port; origin: string): string =
+  ## The reply to a WebSocket upgrade sent by a page of `origin`, up to the
+  ## end of its header.
+  waitFor exchange(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1:" & $int(port) &
+                         "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" &
+                         "Sec-WebSocket-Key: " &
+                         encode("0123456789abcdef") & "\r\n" &
+                         "Sec-WebSocket-Version: 13\r\n" &
+                         "Origin: " & origin & "\r\n\r\n",
+                   untilClose = false)
+
+proc reportedPort(line: string): Port =
+  ## The port in the CLI's "listening on" line.
+  const Prefix = "isonim-render-serve listening on http://127.0.0.1:"
+  doAssert line.startsWith(Prefix), "unexpected first line: " & line
+  let portEnd = line.find(' ', Prefix.len)
+  doAssert portEnd > Prefix.len, "no port in: " & line
+  Port(parseInt(line[Prefix.len ..< portEnd]))
 
 proc runAcceptLoop(server: Server) {.async.} =
   ## The accept loop, with the failure `close` causes swallowed.
@@ -350,3 +377,167 @@ suite "isonim-render-serve: binds loopback by default":
     for a in ["", "0.0.0.0", "::", "192.168.1.10", "10.0.0.1",
               "128.0.0.1", "::2", "example.com", "localhost.example.com"]:
       check not isLoopbackAddress(a)
+
+suite "isonim-render-serve: pages that may open the WebSocket":
+
+  test "test_serve_normalize_origin":
+    # The form a browser sends is kept as it is.
+    for origin in ["http://127.0.0.1:8765", "http://localhost:8091",
+                   "https://editor.example", "http://[::1]:8765",
+                   "http://[2001:db8::1:0:0:1]", "tauri://localhost",
+                   "http://my_host.local:1"]:
+      checkpoint(origin)
+      check normalizeOrigin(origin) == origin
+    # Another spelling of the same origin gets the browser's.
+    for (written, canonical) in [
+        ("HTTP://LocalHost:8091", "http://localhost:8091"),
+        ("http://localhost:8091/", "http://localhost:8091"),
+        ("  http://localhost:8091\t", "http://localhost:8091"),
+        ("http://localhost:80", "http://localhost"),
+        ("https://editor.example:443", "https://editor.example"),
+        ("http://editor.example:443", "http://editor.example:443"),
+        ("http://localhost:08091", "http://localhost:8091"),
+        ("http://[0:0:0:0:0:0:0:1]:8765", "http://[::1]:8765"),
+        ("http://[2001:DB8:0:0:1:0:0:1]", "http://[2001:db8::1:0:0:1]")]:
+      checkpoint(written)
+      check normalizeOrigin(written) == canonical
+    # Not an origin.
+    for written in ["", "null", "localhost:8091", "//localhost:8091",
+                    "1http://localhost", "http://", "http://:8091",
+                    "http://localhost:", "http://localhost:0",
+                    "http://localhost:65536", "http://localhost:123456",
+                    "http://localhost:80a", "http://localhost:8091/editor",
+                    "http://localhost:8091?x=1", "http://localhost:8091#top",
+                    "http://user@localhost:8091", "http://*.example",
+                    "http://*", "http://local host", "http://localhost%2f:1",
+                    "http://::1:8765", "http://[::1", "http://[::1]8765",
+                    "http://[127.0.0.1]:8765", "http://a:1:2"]:
+      checkpoint(written)
+      check normalizeOrigin(written) == ""
+
+  test "test_serve_own_origins_follow_the_bound_socket":
+    when defined(windows):
+      skip()
+    else:
+      # (address, the hosts of the bridge's own page). `localhost` binds
+      # 127.0.0.1, read back from the socket like every other form.
+      var forms = @[("127.0.0.1", @["127.0.0.1", "localhost"]),
+                    ("localhost", @["127.0.0.1", "localhost"]),
+                    ("127.0.0.2", @["127.0.0.2"])]
+      if ipv6LoopbackAvailable():
+        forms.add(("::1", @["[::1]", "localhost"]))
+      for (address, hosts) in forms:
+        checkpoint("address: " & address)
+        var cfg = makeStubConfig(0)
+        cfg.address = address
+        let server = newServer(cfg)
+        check server.admittedOrigins().len == 0
+        server.listen()
+        var expected: seq[string]
+        for host in hosts:
+          expected.add("http://" & host & ":" & $int(server.boundPort()))
+        check server.admittedOrigins() == expected
+        server.close()
+        check server.admittedOrigins().len == 0
+      # Every interface (which needs an authentication check): its own page
+      # is the one reached on loopback; a page under any other name, a LAN
+      # address of this host for instance, must be listed.
+      var cfg = makeStubConfig(0)
+      cfg.address = "0.0.0.0"
+      cfg.authCheck = gatedCheck(Gate(allow: true))
+      let server = newServer(cfg)
+      server.listen()
+      let port = $int(server.boundPort())
+      check server.admittedOrigins() == @["http://127.0.0.1:" & port,
+                                          "http://localhost:" & port]
+      server.close()
+
+  test "test_serve_allowed_origins_admit_listed_pages_only":
+    when defined(windows):
+      skip()
+    else:
+      var cfg = makeStubConfig(0, backend = "origin-list", maxFrames = 1)
+      # Listed as a person might write them: case, a trailing `/`, the
+      # default port, and the same origin twice.
+      cfg.allowedOrigins = @["http://localhost:8091", "HTTPS://Editor.Example/",
+                             "http://LOCALHOST:8091", "https://editor.example:443"]
+      let server = newServer(cfg)
+      server.listen()
+      let port = server.boundPort()
+      check server.admittedOrigins() == @[
+        "http://127.0.0.1:" & $int(port), "http://localhost:" & $int(port),
+        "http://localhost:8091", "https://editor.example"]
+      asyncCheck runAcceptLoop(server)
+      for origin in ["http://localhost:8091", "https://editor.example",
+                     "http://127.0.0.1:" & $int(port)]:
+        checkpoint("admitted: " & origin)
+        check wsUpgradeFrom(port, origin).startsWith("HTTP/1.1 101")
+      # A listed host on another port or scheme is another origin.
+      for origin in ["http://localhost:8092", "http://editor.example",
+                     "https://editor.example:8443", "https://evil.example"]:
+        checkpoint("refused: " & origin)
+        let reply = wsUpgradeFrom(port, origin)
+        check reply.startsWith("HTTP/1.1 403")
+        check "101 Switching" notin reply
+      pumpDispatcher(200)
+      server.close()
+
+  test "test_serve_refuses_an_allowed_origin_that_is_not_one":
+    when defined(windows):
+      skip()
+    else:
+      for entry in ["", "null", "localhost:8091", "http://localhost:8091/app",
+                    "http://*.example", "ws://"]:
+        checkpoint("entry: \"" & entry & "\"")
+        let port = Port(pickPortFreeOn(ipv6 = false))
+        var cfg = makeStubConfig(int(port))
+        cfg.allowedOrigins = @["http://localhost:8091", entry]
+        let server = newServer(cfg)
+        expect InvalidOriginError:
+          server.listen()
+        # Should the refusal ever be missing, release the socket so the
+        # check below fails instead of the port staying taken.
+        server.close()
+        check portIsFree(port, "0.0.0.0")
+        # `serve` refuses as well, synchronously (see the bind refusal above
+        # for why the future is never awaited).
+        let served = server.serve()
+        check served.failed
+        if served.failed:
+          expect InvalidOriginError:
+            served.read()
+        else:
+          served.callback = proc () = discard
+          server.close()
+        check portIsFree(port, "0.0.0.0")
+
+  test "test_serve_cli_allow_origin":
+    when defined(windows):
+      skip()
+    else:
+      let exe = cliBinary()
+      let help = execCmdEx(quoteShellCommand([exe, "--help"]))
+      check help.exitCode == 0
+      check "--allow-origin" in help.output
+
+      let p = startProcess(exe, args = ["--port", "0", "--allow-origin",
+                                        "http://localhost:8091"],
+                           options = {poStdErrToStdOut})
+      let port = reportedPort(p.outputStream.readLine())
+      check wsUpgradeFrom(port, "http://localhost:8091").startsWith(
+        "HTTP/1.1 101")
+      check wsUpgradeFrom(port, "http://127.0.0.1:" & $int(port)).startsWith(
+        "HTTP/1.1 101")
+      check wsUpgradeFrom(port, "http://localhost:8092").startsWith(
+        "HTTP/1.1 403")
+      p.terminate()
+      discard p.waitForExit()
+      p.close()
+
+      # A value that is not an origin stops the command before it binds.
+      let (output, exitCode) = runCliToExit(
+        exe, ["--port", "0", "--allow-origin", "localhost:8091"])
+      check exitCode != 0
+      check "--allow-origin" in output
+      check "not an origin" in output
+      check "listening on http" notin output

@@ -18,6 +18,12 @@
 ## RS-M0 error policy: any wire-protocol violation closes the
 ## connection with WS status code 1002.
 ##
+## Who may connect: the bridge listens on loopback unless told otherwise
+## (`BridgeConfig.address`), `BridgeConfig.authCheck` gates every request
+## where one is configured, and a WebSocket upgrade from a browser page is
+## refused unless the page is the bridge's own or one that
+## `BridgeConfig.allowedOrigins` names.
+##
 ## RS-M2 (this milestone) broadened `BridgeConfig.frameSource` from
 ## the concrete RS-M1 `StubFrameSource` to the closure-backed
 ## `AnyFrameSource` wrapper defined in `frame_source.nim`. The
@@ -86,6 +92,11 @@ type
     ## not a loopback address and no `BridgeConfig.authCheck` is configured.
     ## Raised before any socket is created.
 
+  InvalidOriginError* = object of ValueError
+    ## Raised by `listen` (and so by `serve`) when an entry of
+    ## `BridgeConfig.allowedOrigins` is not an origin (`normalizeOrigin`
+    ## returns "" for it). Raised before any socket is created.
+
   ElementTreeProvider* = ref object
     ## RS-M11: polymorphic handle the bridge consults to emit
     ## element-tree manifests. The bridge calls `buildImpl` on
@@ -118,6 +129,23 @@ type
       ## The place where a deployment plugs in its own authentication check;
       ## see `AuthCheck`. `nil` (the default) admits every request, which is
       ## accepted only on a loopback address.
+    allowedOrigins*: seq[string]
+      ## The pages, besides the bridge's own, that may open its WebSocket. A
+      ## browser names the page that opens a WebSocket in the handshake's
+      ## `Origin` header, and a handshake is not held to the same-origin
+      ## policy, so the bridge refuses (`403 Forbidden`, before the `101`: no
+      ## `hello`, no frames) every upgrade from a page it was not started
+      ## for. It is always started for its own page, the one it serves from
+      ## `staticDir`, at the address and port it is bound to
+      ## (`http://127.0.0.1:<port>` and `http://localhost:<port>` on the
+      ## default address; `admittedOrigins` lists them after `listen`). A
+      ## program that shows the stream on a page served from anywhere else,
+      ## an editor that proxies it for instance, names that page's origin
+      ## here as the browser sends it, `scheme://host[:port]`
+      ## (`"http://localhost:8091"`). `listen` raises `InvalidOriginError`
+      ## for an entry that is not an origin. A client that sends no `Origin`
+      ## is not a browser page, and the check does not apply to it: the
+      ## loopback default and `authCheck` are what bound such clients.
     staticDir*: string
     backend*: string
     frameIntervalMs*: int
@@ -230,6 +258,8 @@ type
     cfg*: BridgeConfig
     httpServer*: AsyncHttpServer
     listening: bool
+    admitted: seq[string]
+      ## `admittedOrigins`: set by `listen`, read by every upgrade.
 
 # ---------------------------------------------------------------------------
 # Handshake helpers
@@ -1160,6 +1190,147 @@ proc bridgeOnce(client: AsyncSocket; cfg: BridgeConfig) {.async.} =
   try: client.close() except CatchableError: discard
 
 # ---------------------------------------------------------------------------
+# Origin check
+# ---------------------------------------------------------------------------
+
+proc defaultPortOf(scheme: string): int =
+  case scheme
+  of "http", "ws": 80
+  of "https", "wss": 443
+  else: -1
+
+proc normalizeOrigin*(origin: string): string =
+  ## `origin` in the form a browser sends it in the `Origin` header
+  ## (RFC 6454 §6.2): `scheme://host`, then `:port` unless the port is the
+  ## scheme's default (80 for `http`, 443 for `https`), with scheme and host
+  ## in lower case and an IPv6 host bracketed and in its shortest form.
+  ## Surrounding white space and one trailing `/` are dropped, so an origin
+  ## copied from an address bar matches. Returns "" for anything that is not
+  ## such an origin: `null` (an opaque origin, which no page can be started
+  ## for), a path, query or fragment, user information, a wildcard, an empty
+  ## host, an IPv6 address without brackets, or a port outside 1..65535.
+  var s = origin.strip()
+  if s.endsWith("/"):
+    s.setLen(s.len - 1)
+  let sep = s.find("://")
+  if sep <= 0:
+    return ""
+  let scheme = s[0 ..< sep].toLowerAscii
+  if scheme[0] notin {'a' .. 'z'}:
+    return ""
+  for c in scheme:
+    if c notin {'a' .. 'z', '0' .. '9', '+', '-', '.'}:
+      return ""
+  let authority = s[sep + 3 .. ^1]
+  for c in authority:
+    # A host name, an IP literal and a port: no `/`, `?`, `#`, `@`, `%`,
+    # `*`, white space, control or non-ASCII character can be part of one.
+    if c notin {'a' .. 'z', 'A' .. 'Z', '0' .. '9', '-', '.', '_', ':', '[',
+                ']'}:
+      return ""
+  var host, portText: string
+  if authority.startsWith("["):
+    let bracket = authority.find(']')
+    if bracket < 0:
+      return ""
+    let literal = authority[1 ..< bracket]
+    if not isIpAddress(literal):
+      return ""
+    let ip = parseIpAddress(literal)
+    if ip.family != IpAddressFamily.IPv6:
+      return ""
+    host = "[" & $ip & "]"
+    let rest = authority[bracket + 1 .. ^1]
+    if rest.len > 0:
+      if rest[0] != ':':
+        return ""
+      portText = rest[1 .. ^1]
+      if portText.len == 0:
+        return ""
+  else:
+    let parts = authority.split(':')
+    if parts.len > 2 or '[' in authority or ']' in authority:
+      return ""
+    host = parts[0].toLowerAscii
+    if parts.len == 2:
+      portText = parts[1]
+      if portText.len == 0:
+        return ""
+  if host.len == 0:
+    return ""
+  result = scheme & "://" & host
+  if portText.len > 0:
+    if portText.len > 5:
+      return ""
+    for c in portText:
+      if c notin {'0' .. '9'}:
+        return ""
+    let port = parseInt(portText)
+    if port < 1 or port > 65535:
+      return ""
+    if port != defaultPortOf(scheme):
+      result.add(":" & $port)
+
+proc listedOrigins(cfg: BridgeConfig): seq[string] =
+  ## `cfg.allowedOrigins` as `normalizeOrigin` gives them, without
+  ## duplicates. Raises `InvalidOriginError` for an entry that is not an
+  ## origin.
+  for entry in cfg.allowedOrigins:
+    let origin = normalizeOrigin(entry)
+    if origin.len == 0:
+      raise newException(InvalidOriginError,
+        "not an origin: \"" & entry & "\" (an origin is " &
+        "scheme://host[:port], such as http://localhost:8091)")
+    if origin notin result:
+      result.add(origin)
+
+proc ownOrigins(boundAddress: string; port: Port): seq[string] =
+  ## The origins of the bridge's own page: `http://` and each name under
+  ## which a browser on this host reaches the socket bound to
+  ## `boundAddress`:`port` (both read back from the socket). A loopback
+  ## address is also reached as `localhost`, and an address of every
+  ## interface (`0.0.0.0`, `::`) is reached on loopback. A page under any
+  ## other name, a LAN address the wildcard also covers for instance, is
+  ## admitted only when `allowedOrigins` names it.
+  if not isIpAddress(boundAddress):
+    return @[]
+  let ip = parseIpAddress(boundAddress)
+  var hosts: seq[string]
+  case ip.family
+  of IpAddressFamily.IPv4:
+    if ip == parseIpAddress("0.0.0.0"):
+      hosts = @["127.0.0.1", "localhost"]
+    else:
+      hosts = @[$ip]
+      if ip == parseIpAddress("127.0.0.1"):
+        hosts.add("localhost")
+  of IpAddressFamily.IPv6:
+    if ip == parseIpAddress("::"):
+      hosts = @["[::1]", "localhost"]
+    else:
+      hosts = @["[" & $ip & "]"]
+      if ip == parseIpAddress("::1"):
+        hosts.add("localhost")
+  for host in hosts:
+    result.add(normalizeOrigin("http://" & host & ":" & $int(port)))
+
+proc upgradeOriginAdmitted(req: Request; admitted: seq[string]): bool =
+  ## Whether the page asking for this WebSocket upgrade may open it. A
+  ## browser always sends `Origin` with a WebSocket handshake (RFC 6455
+  ## §4.1, item 8), so a request without one does not come from a page and
+  ## is not this check's to refuse. A request with one is admitted only when
+  ## the header names exactly one origin and that origin is in `admitted`;
+  ## two origins in one header, `null`, an empty or malformed value are
+  ## refused.
+  if not req.headers.hasKey("Origin"):
+    return true
+  let values = seq[string](req.headers["Origin"])
+  if values.len != 1:
+    return false
+  let origin = normalizeOrigin(values[0])
+  result = origin.len > 0 and origin in admitted
+
+# ---------------------------------------------------------------------------
 # HTTP entry point
 # ---------------------------------------------------------------------------
 
@@ -1196,18 +1367,24 @@ proc handleWebSocketUpgrade(req: Request; cfg: BridgeConfig) {.async.} =
   await req.client.send(resp)
   await bridgeOnce(req.client, cfg)
 
-proc handler(req: Request; cfg: BridgeConfig) {.async.} =
+proc handler(req: Request; s: Server) {.async.} =
   # The authentication check comes first, ahead of the upgrade branch: a
   # rejected WebSocket upgrade gets a plain HTTP 403 and never reaches the
   # `101 Switching Protocols` reply, the `hello` packet or the frame loop.
-  if cfg.authCheck != nil and not cfg.authCheck(req):
+  if s.cfg.authCheck != nil and not s.cfg.authCheck(req):
     await req.respond(Http403, "forbidden")
     return
   let upgrade = readHeader(req.headers, "Upgrade")
   if upgrade.toLowerAscii == "websocket":
-    await handleWebSocketUpgrade(req, cfg)
+    # So does the origin check: an upgrade from a page the bridge was not
+    # started for gets a plain 403 as well, with no `101`, no `hello` and
+    # no frames.
+    if not upgradeOriginAdmitted(req, s.admitted):
+      await req.respond(Http403, "forbidden: origin not allowed")
+      return
+    await handleWebSocketUpgrade(req, s.cfg)
   else:
-    await serveStatic(req, cfg.staticDir)
+    await serveStatic(req, s.cfg.staticDir)
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -1254,17 +1431,6 @@ proc requireBindAllowed*(cfg: BridgeConfig) =
 proc newServer*(cfg: BridgeConfig): Server =
   Server(cfg: cfg, httpServer: newAsyncHttpServer(), listening: false)
 
-proc listen*(s: Server) =
-  ## Bind and listen, without accepting anything yet, so a caller can read
-  ## `boundPort` / `boundAddress` (and print them) before the first accept.
-  ## Idempotent. Raises `NonLoopbackBindError`, before any socket exists,
-  ## when `cfg.address` is not loopback and `cfg.authCheck` is nil.
-  if s.listening:
-    return
-  requireBindAllowed(s.cfg)
-  s.httpServer.listen(s.cfg.port, s.cfg.address, bindDomain(s.cfg.address))
-  s.listening = true
-
 proc boundPort*(s: Server): Port =
   ## The port actually bound, the only meaningful answer when `cfg.port` is
   ## 0. Before `listen` it reports the configured port.
@@ -1282,24 +1448,53 @@ proc boundAddress*(s: Server): string =
   privateAccess(AsyncHttpServer)
   result = getLocalAddr(s.httpServer.socket)[0]
 
+proc listen*(s: Server) =
+  ## Bind and listen, without accepting anything yet, so a caller can read
+  ## `boundPort` / `boundAddress` (and print them) before the first accept.
+  ## Idempotent. Raises, before any socket exists, `NonLoopbackBindError`
+  ## when `cfg.address` is not loopback and `cfg.authCheck` is nil, and
+  ## `InvalidOriginError` when an entry of `cfg.allowedOrigins` is not an
+  ## origin.
+  if s.listening:
+    return
+  requireBindAllowed(s.cfg)
+  let listed = listedOrigins(s.cfg)
+  s.httpServer.listen(s.cfg.port, s.cfg.address, bindDomain(s.cfg.address))
+  s.listening = true
+  # The bridge's own origins come from the socket, not from the config: the
+  # port is the one the kernel picked when `cfg.port` is 0.
+  s.admitted = ownOrigins(s.boundAddress(), s.boundPort())
+  for origin in listed:
+    if origin notin s.admitted:
+      s.admitted.add(origin)
+
+proc admittedOrigins*(s: Server): seq[string] =
+  ## The origins whose pages may open the WebSocket, as `normalizeOrigin`
+  ## gives them: the bridge's own, from the address and port the socket is
+  ## bound to, then `cfg.allowedOrigins`. Empty before `listen`.
+  s.admitted
+
 proc acceptLoop*(s: Server) {.async.} =
   ## Accept forever. `listen` must have been called.
   proc cb(req: Request) {.async.} =
-    await handler(req, s.cfg)
+    await handler(req, s)
   while true:
     await s.httpServer.acceptRequest(cb)
 
 proc serve*(s: Server) {.async.} =
   ## `listen`, then `acceptLoop`. Run it with `waitFor`; a refused bind
-  ## surfaces there as `NonLoopbackBindError`.
+  ## surfaces there as `NonLoopbackBindError`, an entry of
+  ## `cfg.allowedOrigins` that is not an origin as `InvalidOriginError`.
   s.listen()
   await s.acceptLoop()
 
 proc close*(s: Server) =
   ## Stop listening. Open bridged connections are owned by their own
-  ## futures and are not touched here.
+  ## futures and are not touched here. A connection still open admits no
+  ## upgrade from a page after this (`admittedOrigins` is empty again).
   if s.listening:
     s.httpServer.close()
     s.listening = false
+    s.admitted.setLen(0)
 
 proc port*(s: Server): Port = s.cfg.port

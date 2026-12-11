@@ -72,6 +72,11 @@ Usage: isonim_render_serve [options]
                      authentication check, which only a program embedding
                      the bridge can configure (BridgeConfig.authCheck), so
                      this command refuses any non-loopback address.
+  --allow-origin <origin>
+                     also let pages of <origin> open the WebSocket, given as
+                     scheme://host[:port] (e.g. http://localhost:8091);
+                     repeatable. The bridge's own page is always let in; an
+                     upgrade from a page of any other origin is refused.
   --static <dir>     directory of static files to serve (default static)
   --width <px>       frame width (default 256)
   --height <px>      frame height (default 256)
@@ -90,6 +95,7 @@ Usage: isonim_render_serve [options]
     ## announce in their own hello packets.
     var port = 8765
     var address = DefaultAddress
+    var allowedOrigins: seq[string]
     var staticDir = "static"
     var width = 256
     var height = 256
@@ -103,6 +109,8 @@ Usage: isonim_render_serve [options]
         inc i; port = parseInt(paramStr(i))
       of "--address":
         inc i; address = paramStr(i)
+      of "--allow-origin":
+        inc i; allowedOrigins.add(paramStr(i))
       of "--help", "-h":
         stdout.write(Usage)
         quit(0)
@@ -124,6 +132,7 @@ Usage: isonim_render_serve [options]
     let cfg = BridgeConfig(
       port: Port(port),
       address: address,
+      allowedOrigins: allowedOrigins,
       staticDir: staticDir,
       backend: backend,
       frameIntervalMs: max(1, 1000 div fps),
@@ -140,6 +149,8 @@ Usage: isonim_render_serve [options]
       # non-loopback `--address` always ends here.
       quit("isonim-render-serve: " & e.msg &
            "; the command line cannot configure one", 1)
+    except InvalidOriginError as e:
+      quit("isonim-render-serve: --allow-origin: " & e.msg, 1)
     let bound = s.boundAddress()
     let host = if ':' in bound: "[" & bound & "]" else: bound
     echo "isonim-render-serve listening on http://", host, ":",

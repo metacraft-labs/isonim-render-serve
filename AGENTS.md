@@ -88,7 +88,10 @@ tests/
   test_bridge_input_roundtrip.nim        # client I -> server InputSink
   test_protocol_violation_close.nim      # WS code 1002 on violation
   test_serve_binds_loopback_by_default.nim   # loopback default, refusal,
-                                             # authCheck, CLI
+                                             # authCheck, allowed origins,
+                                             # CLI
+  test_bridge_refuses_foreign_origin.nim # an upgrade from a page the
+                                         # bridge was not started for: 403
   test_webp_ffi_absent_library.nim       # no libwebp: starts, falls back
   test_webp_ffi_absent_library.nims      # its config: libwebp path absent
 static/
@@ -132,3 +135,17 @@ are sent). The library ships no check of its own. The CLI therefore
 refuses any non-loopback `--address` and exits non-zero. `--port 0` asks
 the kernel for an ephemeral port; the "listening on" line reports the
 address and port that were actually bound.
+
+A browser names the page that opens a WebSocket in the handshake's
+`Origin` header, and the bridge refuses an upgrade from a page it was not
+started for with `403 Forbidden`, again with no `hello` and no frames. It
+is always started for its own page, the one it serves, at the address and
+port it is bound to (`http://127.0.0.1:<port>` and
+`http://localhost:<port>` by default). A program that shows the stream on
+a page served from anywhere else, an editor that proxies the WebSocket for
+instance, names that page's origin in `BridgeConfig.allowedOrigins`, or
+with `--allow-origin <origin>` (repeatable) on the CLI, as
+`scheme://host[:port]` (`http://localhost:8091`); an entry that is not an
+origin stops `listen` and the CLI before anything is bound. A client that
+sends no `Origin` is not a browser page, and the check does not apply to
+it.
