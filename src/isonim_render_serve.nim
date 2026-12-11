@@ -63,6 +63,22 @@ when not defined(js):
 
 when isMainModule:
   import std/[asyncdispatch, nativesockets, os, strutils]
+  const Usage = """
+Usage: isonim_render_serve [options]
+
+  --port <n>         port to listen on (default 8765; 0 lets the kernel pick)
+  --address <ip>     interface to listen on (default 127.0.0.1). Loopback by
+                     default; listening on other interfaces requires an
+                     authentication check, which only a program embedding
+                     the bridge can configure (BridgeConfig.authCheck), so
+                     this command refuses any non-loopback address.
+  --static <dir>     directory of static files to serve (default static)
+  --width <px>       frame width (default 256)
+  --height <px>      frame height (default 256)
+  --fps <n>          frames per second (default 5)
+  --backend <name>   backend identifier announced in hello (default stub)
+  --help             show this help
+"""
   proc main() =
     ## RS-M7: the stub CLI now accepts `--backend <name>` so the
     ## IsoNim Editor's streaming-preview widget can spawn the bridge
@@ -73,6 +89,7 @@ when isMainModule:
     ## adapter binaries (when shipped from `isonim-examples`)
     ## announce in their own hello packets.
     var port = 8765
+    var address = DefaultAddress
     var staticDir = "static"
     var width = 256
     var height = 256
@@ -84,6 +101,11 @@ when isMainModule:
       case arg
       of "--port":
         inc i; port = parseInt(paramStr(i))
+      of "--address":
+        inc i; address = paramStr(i)
+      of "--help", "-h":
+        stdout.write(Usage)
+        quit(0)
       of "--static":
         inc i; staticDir = paramStr(i)
       of "--width":
@@ -101,6 +123,7 @@ when isMainModule:
     let source = newStubFrameSource(width, height)
     let cfg = BridgeConfig(
       port: Port(port),
+      address: address,
       staticDir: staticDir,
       backend: backend,
       frameIntervalMs: max(1, 1000 div fps),
@@ -108,7 +131,20 @@ when isMainModule:
       inputSink: sink.toAny(),
       frameSource: source.toAny())
     let s = newServer(cfg)
-    echo "isonim-render-serve listening on http://0.0.0.0:", port,
+    # Listen first, so the line below reports the address and port the
+    # socket was actually bound to (`--port 0` included).
+    try:
+      s.listen()
+    except NonLoopbackBindError as e:
+      # The command line has no way to configure `authCheck`, so a
+      # non-loopback `--address` always ends here.
+      quit("isonim-render-serve: " & e.msg &
+           "; the command line cannot configure one", 1)
+    let bound = s.boundAddress()
+    let host = if ':' in bound: "[" & bound & "]" else: bound
+    echo "isonim-render-serve listening on http://", host, ":",
+         int(s.boundPort()),
          " (", backend, " ", width, "x", height, " @ ", fps, " fps)"
-    waitFor s.serve()
+    flushFile(stdout)
+    waitFor s.acceptLoop()
   main()

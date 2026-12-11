@@ -2,31 +2,45 @@
 
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
+# `{{rq}}`: the RunQuota bridge (see runquota.just). Every heavy command in a
+# recipe that does not go through `repro` is prefixed with it, so it takes a
+# lease from the host's shared budget; it is empty where RunQuota is absent.
+import 'runquota.just'
+
 alias t := test
 alias fmt := format
 
 src-paths := "--path:src --path:tests"
 nim-flags := "--styleCheck:usages --styleCheck:error"
 
-tests := "tests/test_packet_codec_roundtrip.nim tests/test_ws_frame_codec.nim tests/test_ws_test_client_keeps_early_bytes.nim tests/test_bridge_hello_first.nim tests/test_bridge_stub_frame_source.nim tests/test_bridge_input_roundtrip.nim tests/test_protocol_violation_close.nim tests/test_gpui_adapter_renderframe.nim tests/test_gpui_adapter_streams_task_app.nim tests/test_gpui_input_routes_to_fireevent.nim tests/test_diff_region_encoder.nim tests/test_bridge_diff_streaming.nim tests/test_browser_diff_decoder.nim tests/test_freya_adapter_renderframe.nim tests/test_freya_adapter_streams_task_app.nim tests/test_freya_input_routes_to_fireevent.nim tests/test_freya_render_budget.nim tests/test_cocoa_adapter_compile.nim tests/test_cocoa_adapter_macos_only.nim tests/test_android_adapter_compile.nim tests/test_nimcache_is_worktree_local.nim"
+# Every suite the direct recipes (`_matrix`, `lint-nim`) compile and run.
+# `repro.nim`'s `justfileMatrixSuites` must name the same suites: `just test`
+# runs each of them at the release and the debug point through the graph,
+# as the former `test-orc` recipe did, and a suite missing there loses its
+# debug run. Keep this list, `justfileMatrixSuites` and `tests/` in step.
+tests := "tests/test_packet_codec_roundtrip.nim tests/test_ws_frame_codec.nim tests/test_ws_test_client_keeps_early_bytes.nim tests/test_bridge_hello_first.nim tests/test_bridge_stub_frame_source.nim tests/test_bridge_input_roundtrip.nim tests/test_protocol_violation_close.nim tests/test_serve_binds_loopback_by_default.nim tests/test_gpui_adapter_renderframe.nim tests/test_gpui_adapter_streams_task_app.nim tests/test_gpui_input_routes_to_fireevent.nim tests/test_diff_region_encoder.nim tests/test_bridge_diff_streaming.nim tests/test_browser_diff_decoder.nim tests/test_freya_adapter_renderframe.nim tests/test_freya_adapter_streams_task_app.nim tests/test_freya_input_routes_to_fireevent.nim tests/test_freya_render_budget.nim tests/test_cocoa_adapter_compile.nim tests/test_cocoa_adapter_macos_only.nim tests/test_cocoa_adapter_list_rows_macos_only.nim tests/test_cocoa_adapter_unsettled_macos_only.nim tests/test_bridge_frame_not_ready.nim tests/test_android_adapter_compile.nim tests/test_nimcache_is_worktree_local.nim tests/test_webp_ffi_absent_library.nim tests/test_no_legacy_isonim_apis.nim"
 
+# Build through the Reprobuild graph (`repro.nim`), which leases every action
+# from the host's RunQuota budget: the server (`test-logs/isonim_render_serve`)
+# and every suite in both profiles `just test` runs. CI runs the same command.
+# The GPUI and Freya suites need the renderer shims built first (see `_matrix`).
 build:
-    @mkdir -p test-logs
-    nim c {{nim-flags}} {{src-paths}} --mm:orc -d:release --threads:on \
-        -o:test-logs/isonim_render_serve src/isonim_render_serve.nim 2>&1 | tee test-logs/build.log
-    @for t in {{tests}}; do \
-      echo "Building $t"; \
-      nim c {{nim-flags}} {{src-paths}} --mm:orc -d:release --threads:on \
-          -o:test-logs/$(basename $t .nim) $t 2>&1 | tee -a test-logs/build.log; \
-    done
+    repro build
 
-test: test-orc
+# Run every suite through the Reprobuild graph (`repro test`): each suite in
+# `tests` at `--mm:orc --threads:on` with `-d:release` and with `-d:debug`, the
+# two points the former `test-orc` recipe ran, plus the suites only the graph
+# runs, at the release point. The style gate (`--styleCheck:usages
+# --styleCheck:error`) comes from `config.nims`. CI runs the same command.
+# The GPUI and Freya suites need the renderer shims built first (see `_matrix`).
+test:
+    repro test
 
 test-unit:
     @mkdir -p test-logs
     @for t in tests/test_packet_codec_roundtrip.nim tests/test_ws_frame_codec.nim tests/test_diff_region_encoder.nim tests/test_browser_diff_decoder.nim; do \
       echo "[unit] $t"; \
-      nim c {{nim-flags}} {{src-paths}} --mm:orc -d:release --threads:on \
+      {{rq}} nim c {{nim-flags}} {{src-paths}} --mm:orc -d:release --threads:on \
           -r $t 2>&1 | tee -a test-logs/test-unit.log; \
     done
 
@@ -37,15 +51,23 @@ test-integration:
 
 _test-integration:
     @mkdir -p test-logs
-    @for t in tests/test_bridge_hello_first.nim tests/test_bridge_stub_frame_source.nim tests/test_bridge_input_roundtrip.nim tests/test_protocol_violation_close.nim tests/test_gpui_adapter_renderframe.nim tests/test_gpui_adapter_streams_task_app.nim tests/test_gpui_input_routes_to_fireevent.nim tests/test_bridge_diff_streaming.nim tests/test_freya_adapter_renderframe.nim tests/test_freya_adapter_streams_task_app.nim tests/test_freya_input_routes_to_fireevent.nim; do \
+    @for t in tests/test_bridge_hello_first.nim tests/test_bridge_stub_frame_source.nim tests/test_bridge_input_roundtrip.nim tests/test_protocol_violation_close.nim tests/test_serve_binds_loopback_by_default.nim tests/test_gpui_adapter_renderframe.nim tests/test_gpui_adapter_streams_task_app.nim tests/test_gpui_input_routes_to_fireevent.nim tests/test_bridge_diff_streaming.nim tests/test_freya_adapter_renderframe.nim tests/test_freya_adapter_streams_task_app.nim tests/test_freya_input_routes_to_fireevent.nim; do \
       echo "[integration] $t"; \
-      nim c {{nim-flags}} {{src-paths}} --mm:orc -d:release --threads:on \
+      {{rq}} nim c {{nim-flags}} {{src-paths}} --mm:orc -d:release --threads:on \
           -r $t 2>&1 | tee -a test-logs/test-integration.log; \
     done
 
+# The orc release and debug points, compiled and run directly (no graph).
+# `just test` runs the same two points through `repro test`.
 test-orc:
     just _matrix orc release on
     just _matrix orc debug on
+
+# Every suite in `tests` at the release and debug points, run directly with the
+# compiler in the dev shell (no `repro` needed): the matrix the former
+# `just test` ran. CI's nix-flavour `test` job runs it; each compile and run
+# takes a RunQuota lease through `_matrix-run`'s `{{rq}}`.
+test-matrix: test-orc
 
 test-arc:
     just _matrix arc release on
@@ -81,7 +103,7 @@ _matrix-run mm mode threads:
     @mkdir -p test-logs
     @for t in {{tests}}; do \
       echo "[{{mm}}/{{mode}}/threads:{{threads}}] $t"; \
-      nim c {{nim-flags}} {{src-paths}} \
+      {{rq}} nim c {{nim-flags}} {{src-paths}} \
         --mm:{{mm}} -d:{{mode}} --threads:{{threads}} \
         -r $t 2>&1 | tee -a test-logs/{{mm}}-{{mode}}-threads-{{threads}}.log; \
     done
@@ -90,10 +112,10 @@ lint: lint-nim lint-nix lint-markdown
 
 lint-nim:
     @mkdir -p test-logs
-    nim check {{nim-flags}} {{src-paths}} --mm:orc src/isonim_render_serve.nim 2>&1 | tee test-logs/lint-nim.log
+    {{rq}} nim check {{nim-flags}} {{src-paths}} --mm:orc src/isonim_render_serve.nim 2>&1 | tee test-logs/lint-nim.log
     @for t in {{tests}}; do \
       echo "Checking $t"; \
-      nim check {{nim-flags}} {{src-paths}} --mm:orc --threads:on $t 2>&1 | tee -a test-logs/lint-nim.log; \
+      {{rq}} nim check {{nim-flags}} {{src-paths}} --mm:orc --threads:on $t 2>&1 | tee -a test-logs/lint-nim.log; \
     done
 
 lint-nix:
@@ -147,3 +169,14 @@ clean:
 # Runs `nix develop`, so it is not part of the in-shell test recipes.
 test-dev-shell:
     bash tests/test_dev_shell_writes_nothing_elsewhere.sh
+
+# The gate for the `{{rq}}` bridge: every bridged recipe above takes a lease
+# for each heavy command, and two sessions at once stay inside one budget
+# (`tests/test_runquota_bridge.sh`, with a stand-in compiler and a private
+# RunQuota daemon); then the same run with `{{rq}}` stripped from the
+# Justfile, which must fail. Needs `runquota` with the `run` verb and
+# `runquotad` on PATH (or in RUNQUOTA_BIN_DIR), and `cargo` for the Freya
+# shim locator `_matrix` runs.
+test-runquota-bridge:
+    bash tests/test_runquota_bridge.sh --require
+    bash tests/test_runquota_bridge.sh --require --mutate-drop-bridge

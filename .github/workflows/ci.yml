@@ -18,6 +18,9 @@ on:
   push:
     branches: [main, dev, stable]
   pull_request:
+    # Named bases: an unfiltered trigger also runs on pull requests into `agents`,
+    # which runs no CI (branching policy, "`agents` Has No CI").
+    branches: [main, dev, stable]
 
 jobs:
   lint:
@@ -57,8 +60,15 @@ jobs:
           path: test-logs/
           retention-days: 30
 
+  # `just build` and `just test` are `repro build` and `repro test`, which the
+  # `CI (reprobuild)` workflow runs. This job runs the Justfile's `tests` list
+  # at the release and debug points directly in the nix dev shell, which has
+  # no `repro`, through `just test-matrix`: the matrix `just test` ran before.
+  # It stays until the `CI (reprobuild)` lane passes, and is removed then as a
+  # duplicate of its `repro test` step. Heavy commands take a RunQuota lease
+  # through the Justfile's `{{rq}}` prefix where the runner has RunQuota.
   test:
-    name: Test (orc/release/threads:on)
+    name: Test (orc/release+debug/threads:on)
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +107,7 @@ jobs:
         run: |
           (cd ../isonim-gpui && dev-exec just rust-build)
           (cd ../isonim-freya && dev-exec just rust-build)
-      - run: dev-exec just test
+      - run: dev-exec just test-matrix
       - if: always()
         uses: actions/upload-artifact@v4
         with:

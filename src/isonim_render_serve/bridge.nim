@@ -29,8 +29,8 @@
 ## directly (the constructor builds the wrapper for the caller).
 
 import std/[asyncdispatch, asynchttpserver, asyncnet, base64,
-            httpcore, json, monotimes, nativesockets, options, os,
-            strutils, times]
+            httpcore, importutils, json, monotimes, nativesockets, net,
+            options, os, strutils, times]
 import std/sha1 as sha1Mod
 
 import ./packet
@@ -66,7 +66,26 @@ const
     ## RFC 6455 §7.4.1 status code for protocol error. Used per
     ## RS-M0 § "Error handling".
 
+  DefaultAddress* = "127.0.0.1"
+    ## The interface `BridgeConfig.address` names when the caller leaves it
+    ## unset: loopback only. Listening on any other interface is an explicit
+    ## choice, and `listen` accepts it only together with a
+    ## `BridgeConfig.authCheck`.
+
 type
+  AuthCheck* = proc (req: Request): bool {.closure, gcsafe.}
+    ## Decides whether one incoming HTTP request may be served. Called for
+    ## every request, the WebSocket upgrade included, before anything else
+    ## looks at it; `false` answers `403 Forbidden`, so a rejected upgrade is
+    ## never switched to WebSocket and receives no `hello` and no frames.
+    ## This library implements no check of its own: the deployment that
+    ## embeds the bridge supplies whichever one it needs.
+
+  NonLoopbackBindError* = object of CatchableError
+    ## Raised by `listen` (and so by `serve`) when `BridgeConfig.address` is
+    ## not a loopback address and no `BridgeConfig.authCheck` is configured.
+    ## Raised before any socket is created.
+
   ElementTreeProvider* = ref object
     ## RS-M11: polymorphic handle the bridge consults to emit
     ## element-tree manifests. The bridge calls `buildImpl` on
@@ -84,6 +103,21 @@ type
 
   BridgeConfig* = object
     port*: Port
+      ## `Port(0)` asks the kernel for an ephemeral port; `boundPort` reports
+      ## it after `listen`.
+    address*: string = DefaultAddress
+      ## The interface to bind: loopback (`DefaultAddress`) unless the caller
+      ## sets it. Any address `isLoopbackAddress` rejects (`""` and
+      ## `"0.0.0.0"` mean every IPv4 interface, `"::"` every IPv6 one)
+      ## requires `authCheck`; without one `listen` raises
+      ## `NonLoopbackBindError`. An IPv6 literal is bound as IPv6. The
+      ## default applies to object construction and `default(T)`; a bare
+      ## `var cfg: T` is zero-initialised to `""` and is therefore refused,
+      ## never bound to every interface.
+    authCheck*: AuthCheck
+      ## The place where a deployment plugs in its own authentication check;
+      ## see `AuthCheck`. `nil` (the default) admits every request, which is
+      ## accepted only on a loopback address.
     staticDir*: string
     backend*: string
     frameIntervalMs*: int
@@ -195,6 +229,7 @@ type
   Server* = ref object
     cfg*: BridgeConfig
     httpServer*: AsyncHttpServer
+    listening: bool
 
 # ---------------------------------------------------------------------------
 # Handshake helpers
@@ -765,7 +800,21 @@ proc frameLoop(client: AsyncSocket; cfg: BridgeConfig;
     # M packet so idle frame streams do not churn manifests.
     if cfg.elementTree != nil:
       await sendElementTreeIfChanged(client, cfg, state)
-    let curr = cfg.frameSource.renderFrame()
+    # A source with no frame it can vouch for this tick raises
+    # FrameNotReadyError: nothing is sent, and the next tick asks again
+    # (the client keeps the last frame it received). The wait happens
+    # after the `try`, as `await` cannot run inside an `except` branch
+    # of an async proc.
+    var curr: Frame
+    var notReady = false
+    try:
+      curr = cfg.frameSource.renderFrame()
+    except FrameNotReadyError:
+      notReady = true
+    if notReady:
+      let skippedMs = int(inMilliseconds(getMonoTime() - tickStart))
+      await sleepAsync(max(1, cfg.frameIntervalMs - skippedMs))
+      continue
 
     # PSZ-M3 note 22: the source changed what it sends after the hello (a
     # renderer that fell back to the synthetic raster, on a headless error or
@@ -1148,6 +1197,12 @@ proc handleWebSocketUpgrade(req: Request; cfg: BridgeConfig) {.async.} =
   await bridgeOnce(req.client, cfg)
 
 proc handler(req: Request; cfg: BridgeConfig) {.async.} =
+  # The authentication check comes first, ahead of the upgrade branch: a
+  # rejected WebSocket upgrade gets a plain HTTP 403 and never reaches the
+  # `101 Switching Protocols` reply, the `hello` packet or the frame loop.
+  if cfg.authCheck != nil and not cfg.authCheck(req):
+    await req.respond(Http403, "forbidden")
+    return
   let upgrade = readHeader(req.headers, "Upgrade")
   if upgrade.toLowerAscii == "websocket":
     await handleWebSocketUpgrade(req, cfg)
@@ -1158,12 +1213,93 @@ proc handler(req: Request; cfg: BridgeConfig) {.async.} =
 # Public API
 # ---------------------------------------------------------------------------
 
-proc newServer*(cfg: BridgeConfig): Server =
-  Server(cfg: cfg, httpServer: newAsyncHttpServer())
+proc isLoopbackAddress*(address: string): bool =
+  ## Whether `address` names only the loopback interface: an IPv4 address in
+  ## 127.0.0.0/8, the IPv6 address `::1`, or the name `localhost`. `""` (every
+  ## interface), `0.0.0.0`, `::`, every other address and every other host
+  ## name are not: a name other than `localhost` may resolve anywhere.
+  if cmpIgnoreCase(address, "localhost") == 0:
+    return true
+  if not isIpAddress(address):
+    return false
+  let ip = parseIpAddress(address)
+  case ip.family
+  of IpAddressFamily.IPv4:
+    result = ip.address_v4[0] == 127'u8
+  of IpAddressFamily.IPv6:
+    result = ip == parseIpAddress("::1")
 
-proc serve*(s: Server) {.async.} =
+proc bindDomain(address: string): Domain =
+  ## `asynchttpserver.listen` binds IPv4 unless told otherwise, so an IPv6
+  ## literal such as `::1` needs `AF_INET6` to be bindable at all.
+  if isIpAddress(address) and
+     parseIpAddress(address).family == IpAddressFamily.IPv6:
+    AF_INET6
+  else:
+    AF_INET
+
+proc describeAddress(address: string): string =
+  if address.len == 0: "every interface (\"\")" else: address
+
+proc requireBindAllowed*(cfg: BridgeConfig) =
+  ## Raise `NonLoopbackBindError` unless `cfg` may be listened on: the
+  ## address is loopback, or an `authCheck` is configured. `listen` calls
+  ## it before creating the socket; a CLI can call it to fail early.
+  if not isLoopbackAddress(cfg.address) and cfg.authCheck == nil:
+    raise newException(NonLoopbackBindError,
+      "refusing to listen on " & describeAddress(cfg.address) &
+      ": listening on a non-loopback address requires an authentication " &
+      "check (BridgeConfig.authCheck)")
+
+proc newServer*(cfg: BridgeConfig): Server =
+  Server(cfg: cfg, httpServer: newAsyncHttpServer(), listening: false)
+
+proc listen*(s: Server) =
+  ## Bind and listen, without accepting anything yet, so a caller can read
+  ## `boundPort` / `boundAddress` (and print them) before the first accept.
+  ## Idempotent. Raises `NonLoopbackBindError`, before any socket exists,
+  ## when `cfg.address` is not loopback and `cfg.authCheck` is nil.
+  if s.listening:
+    return
+  requireBindAllowed(s.cfg)
+  s.httpServer.listen(s.cfg.port, s.cfg.address, bindDomain(s.cfg.address))
+  s.listening = true
+
+proc boundPort*(s: Server): Port =
+  ## The port actually bound, the only meaningful answer when `cfg.port` is
+  ## 0. Before `listen` it reports the configured port.
+  if not s.listening: s.cfg.port else: s.httpServer.getPort()
+
+proc boundAddress*(s: Server): string =
+  ## The address the listening socket is actually bound to, read back from
+  ## the socket (`getsockname`), so it reports what the kernel did rather
+  ## than what the config asked for. Before `listen` it reports
+  ## `cfg.address`.
+  if not s.listening:
+    return s.cfg.address
+  # `asynchttpserver` keeps its socket private and offers only `getPort`;
+  # `privateAccess` reads the same socket that `getPort` reads.
+  privateAccess(AsyncHttpServer)
+  result = getLocalAddr(s.httpServer.socket)[0]
+
+proc acceptLoop*(s: Server) {.async.} =
+  ## Accept forever. `listen` must have been called.
   proc cb(req: Request) {.async.} =
     await handler(req, s.cfg)
-  await s.httpServer.serve(s.cfg.port, cb)
+  while true:
+    await s.httpServer.acceptRequest(cb)
+
+proc serve*(s: Server) {.async.} =
+  ## `listen`, then `acceptLoop`. Run it with `waitFor`; a refused bind
+  ## surfaces there as `NonLoopbackBindError`.
+  s.listen()
+  await s.acceptLoop()
+
+proc close*(s: Server) =
+  ## Stop listening. Open bridged connections are owned by their own
+  ## futures and are not touched here.
+  if s.listening:
+    s.httpServer.close()
+    s.listening = false
 
 proc port*(s: Server): Port = s.cfg.port
