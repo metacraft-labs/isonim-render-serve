@@ -183,3 +183,56 @@ suite "isonim-render-serve: RS-M12 I-packet sub-kinds":
     check sink.log[0] == "select-story Task App / Pages / Inbox"
     check sink.log[1] ==
       "apply-mutation task_app/views/TaskRow#1 completed scope=local"
+
+  test "select-story with properties: null decodes as no properties":
+    let body = """{"type":"select-story","group":"G","name":"N",""" &
+               """"kind":"skPage","storyId":"G / N","properties":null}"""
+    let ev = decodeInputEvent(InputPacket(json: body))
+    check ev.properties == nil
+
+  test "select-story decode keeps the four strings apart":
+    let body = encodeSelectStoryJson(storyGroup = "G", storyName = "N",
+                                     storyKind = "K", storyId = "I")
+    let ev = decodeInputEvent(InputPacket(json: body))
+    check ev.storyGroup == "G"
+    check ev.storyName == "N"
+    check ev.storyKind == "K"
+    check ev.storyId == "I"
+
+  test "encodeInputEvent keeps select-story properties":
+    let props = newJObject()
+    props["dark"] = newJBool(true)
+    let ev = InputEvent(kind: iekSelectStory, storyGroup: "G",
+      storyName: "N", storyKind: "K", storyId: "G / N",
+      properties: props)
+    let dec = decodeInputEvent(encodeInputEvent(ev))
+    check not dec.properties.isNil
+    check dec.properties{"dark"}.getBool(false) == true
+
+  test "encodeInputEvent keeps apply-mutation scope and a nil value":
+    let ev = InputEvent(kind: iekApplyMutation, mutationTarget: "t",
+      mutationKey: "k", mutationValue: nil, mutationScope: msShared)
+    let dec = decodeInputEvent(encodeInputEvent(ev))
+    check dec.kind == iekApplyMutation
+    check dec.mutationTarget == "t"
+    check dec.mutationKey == "k"
+    check not dec.mutationValue.isNil and dec.mutationValue.kind == JNull
+    check dec.mutationScope == msShared
+
+  test "apply-mutation encoder writes a nil value as null":
+    check encodeApplyMutationJson("t", "k", nil, msLocal) ==
+      """{"type":"apply-mutation","target":"t","key":"k",""" &
+      """"value":null,"scope":"local"}"""
+
+  test "hand-rolled encoders escape JSON string content":
+    let body = encodeSelectStoryJson(
+      storyGroup = "a\"b", storyName = "c\\d", storyKind = "e\nf",
+      storyId = "g\x01h\x1Fi")
+    check body == """{"type":"select-story","group":"a\"b",""" &
+                  """"name":"c\\d","kind":"e\nf",""" &
+                  """"storyId":"g\u0001h\u001fi"}"""
+    let ev = decodeInputEvent(InputPacket(json: body))
+    check ev.storyGroup == "a\"b"
+    check ev.storyName == "c\\d"
+    check ev.storyKind == "e\nf"
+    check ev.storyId == "g\x01h\x1Fi"

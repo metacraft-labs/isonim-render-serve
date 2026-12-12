@@ -16,7 +16,7 @@
 ##   * Asserts the dispatcher probe `isElementTreeBody` returns true
 ##     for the produced body and false for other M sub-kinds.
 
-import std/[json, unittest]
+import std/[json, strutils, unittest]
 
 import isonim_render_serve
 
@@ -166,3 +166,63 @@ suite "RS-M11: element-tree codec":
     let node = parseJson(body)
     check node["elements"][0]["id"].getStr == "with\"quote\\and\nnewline"
     check node["elements"][0]["componentPath"].getStr == "weird\tpath"
+
+  test "JSON body escapes are the short forms, then \\u00XX":
+    let manifest = ElementTreeManifest(
+      frameSeq: 0, surfaceWidth: 1, surfaceHeight: 1,
+      elements: @[
+        ElementEntry(id: "a\tb", componentPath: "c\x01d", kind: "e\x1Ff",
+                     bounds: ElementBounds(x: 0, y: 0, w: 1, h: 1))])
+    let body = encodeElementTreeJson(manifest)
+    check body.contains("\"id\":\"a\\tb\"")
+    check body.contains("\"componentPath\":\"c\\u0001d\"")
+    check body.contains("\"kind\":\"e\\u001ff\"")
+
+  test "decodeElementTreeJson rejects fields of the wrong JSON kind":
+    const head = "{\"type\":\"element-tree\",\"frameSeq\":1," &
+                 "\"surfaceWidth\":2,\"surfaceHeight\":3,"
+    const entry = "{\"id\":\"a\",\"componentPath\":\"p\",\"kind\":\"k\"," &
+                  "\"bounds\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1}}"
+    # The well-formed body decodes.
+    check decodeElementTreeJson(head & "\"elements\":[" & entry & "]}").
+      elements.len == 1
+    for body in [
+        "[1]",
+        "{\"type\":\"hello\",\"frameSeq\":1,\"surfaceWidth\":2," &
+          "\"surfaceHeight\":3,\"elements\":[]}",
+        "{\"type\":\"element-tree\",\"frameSeq\":\"1\"," &
+          "\"surfaceWidth\":2,\"surfaceHeight\":3,\"elements\":[]}",
+        head & "\"elements\":{}}",
+        head & "\"elements\":[1]}",
+        head & "\"elements\":[{\"id\":1,\"componentPath\":\"p\"," &
+          "\"kind\":\"k\",\"bounds\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1}}]}",
+        head & "\"elements\":[{\"id\":\"a\",\"componentPath\":\"p\"," &
+          "\"kind\":\"k\",\"bounds\":[0,0,1,1]}]}",
+        head & "\"elements\":[{\"id\":\"a\",\"componentPath\":\"p\"," &
+          "\"kind\":\"k\",\"bounds\":{\"x\":0,\"y\":\"0\",\"w\":1," &
+          "\"h\":1}}]}"]:
+      expect PacketProtocolError:
+        discard decodeElementTreeJson(body)
+
+  test "decode keeps each manifest and bounds field apart":
+    let manifest = ElementTreeManifest(
+      frameSeq: 5, surfaceWidth: 640, surfaceHeight: 480,
+      elements: @[
+        ElementEntry(id: "i", componentPath: "p", kind: "k",
+                     bounds: ElementBounds(x: 1, y: 2, w: 3, h: 4))])
+    let dec = decodeElementTreeJson(encodeElementTreeJson(manifest))
+    check dec.surfaceWidth == 640
+    check dec.surfaceHeight == 480
+    check dec.elements[0].id == "i"
+    check dec.elements[0].kind == "k"
+    check dec.elements[0].bounds == ElementBounds(x: 1, y: 2, w: 3, h: 4)
+
+  test "isElementTreeBody needs the type field, not just the word":
+    check not isElementTreeBody(
+      "{\"type\":\"hello\",\"note\":\"element-tree\"}")
+
+  test "decodeElementTreeJson maps every JSON parse failure to a protocol error":
+    for body in ["{not json", "{\"frameSeq\":99999999999999999999999}",
+                 "{\"a\":1e99999}", ""]:
+      expect PacketProtocolError:
+        discard decodeElementTreeJson(body)

@@ -93,7 +93,7 @@ proc scanlineStrip(prev, curr: Frame; y: int): ScanlineStrip =
 proc rectsOverlap(aMin, aMax, bMin, bMax: int): bool =
   ## Treat strips as overlapping if their x ranges overlap *or*
   ## touch (b directly adjacent). Used to coalesce vertical neighbours.
-  not (aMax < bMin or bMax < aMin)
+  not (aMax + 1 < bMin or bMax + 1 < aMin)
 
 proc computeDiffRegions*(prev, curr: Frame;
                         minRegionPixels: int = 64): seq[Region] =
