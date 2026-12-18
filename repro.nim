@@ -479,6 +479,12 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
   RenderServeTestSpec(source: "tests/test_serve_binds_loopback_by_default.nim",
     binary: "build/test-bin/test_serve_binds_loopback_by_default",
     pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
+  # A failed bind must close the socket ``asynchttpserver.listen`` stored
+  # before ``bindAddr``. Counts ``/proc/self/fd`` around several refused
+  # listens and one ``close`` (serial: it holds a real port).
+  RenderServeTestSpec(source: "tests/test_listen_failure_frees_socket.nim",
+    binary: "build/test-bin/test_listen_failure_frees_socket",
+    pool: serialPoolName),
   RenderServeTestSpec(source: "tests/test_v_packet_emission.nim",
     binary: "build/test-bin/test_v_packet_emission", pool: serialPoolName),
   RenderServeTestSpec(source: "tests/test_bridge_hello_static_frame_source.nim",
@@ -595,6 +601,7 @@ const justfileMatrixSuites = [
   "tests/test_bridge_input_roundtrip.nim",
   "tests/test_protocol_violation_close.nim",
   "tests/test_serve_binds_loopback_by_default.nim",
+  "tests/test_listen_failure_frees_socket.nim",
   "tests/test_gpui_adapter_renderframe.nim",
   "tests/test_gpui_adapter_streams_task_app.nim",
   "tests/test_gpui_input_routes_to_fireevent.nim",
