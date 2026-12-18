@@ -89,6 +89,7 @@ tests/
   test_protocol_violation_close.nim      # WS code 1002 on violation
   test_serve_binds_loopback_by_default.nim   # loopback default, refusal,
                                              # authCheck, CLI
+  test_listen_failure_frees_socket.nim   # a failed bind closes its socket
   test_webp_ffi_absent_library.nim       # no libwebp: starts, falls back
   test_webp_ffi_absent_library.nims      # its config: libwebp path absent
 static/
