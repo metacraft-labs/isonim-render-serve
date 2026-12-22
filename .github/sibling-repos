@@ -44,6 +44,7 @@
 # Core: `isonim/...` plus the transitive deps isonim re-exports.
 isonim=f4a0b1763134140d5fd12c317bf1e33dad1bf514  # = repro.lock
 nim-everywhere=cc97d76aeca9a8dcf36d1324583f4f2dc1d45d32  # = repro.lock
+isonim-tui-serve=38eaf5b48a4d0105ec7f924e544ead10d14dcb2d  # = repro.lock
 nim-stew=83eb1157963b7f49351dbdd858355fa990bbe23c  # nim-stew@master tip
 nim-faststreams=ce27581a3e881f782f482cb66dc5b07a02bd615e  # nim-faststreams@stable tip
 
