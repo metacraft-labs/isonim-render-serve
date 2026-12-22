@@ -6,8 +6,11 @@ WebSocket bridge for the IsoNim *render-stream* protocol. Hosts a
 
 ## What this library does
 
-- Hand-rolled RFC 6455 WebSocket framing
-  (`src/isonim_render_serve/ws_frame.nim`).
+- The HTTP side (the request reader, the `Origin` check, the launch token
+  and the WebSocket opening handshake) is isonim-tui-serve's server; see
+  "Running locally".
+- Hand-rolled RFC 6455 WebSocket framing for the stream after the
+  handshake (`src/isonim_render_serve/ws_frame.nim`).
 - Self-contained packet codec
   (`src/isonim_render_serve/packet.nim`) implementing the exact
   wire format locked at RS-M0:
@@ -40,7 +43,8 @@ RS-M3.
 
 The WebSocket framing is vendored from `isonim-tui-serve` per the
 RS-M0 decision ("vendor first; promote to a shared core library
-iff a third consumer appears"); the packet codec is brand-new
+iff a third consumer appears"); the HTTP server is not vendored: the
+bridge uses isonim-tui-serve's. The packet codec is brand-new
 because the wire shape (F/M/I) differs from the TUI bridge's
 D/M/P shape.
 
@@ -76,7 +80,7 @@ src/
   isonim_render_serve/ws_frame.nim       # RFC 6455 frame codec (vendored)
   isonim_render_serve/packet.nim         # F/M/I packet codec
   isonim_render_serve/stub_frame_source.nim  # animated gradient source
-  isonim_render_serve/bridge.nim         # WS server + hello/F/M/I loop
+  isonim_render_serve/bridge.nim         # hello/F/M/I loop on isonim-tui-serve's server
   isonim_render_serve/event_dispatch.nim # InputEvent + I JSON decode
 tests/
   test_packet_codec_roundtrip.nim        # F/M/I codec round-trip
@@ -90,6 +94,8 @@ tests/
   test_serve_binds_loopback_by_default.nim   # loopback default, refusal,
                                              # authCheck, CLI
   test_listen_failure_frees_socket.nim   # a failed bind closes its socket
+  test_serve_requires_launch_token.nim   # launch token, Origin, bounded
+                                         # request reader, CLI --token-file
   test_webp_ffi_absent_library.nim       # no libwebp: starts, falls back
   test_webp_ffi_absent_library.nims      # its config: libwebp path absent
 static/
@@ -120,8 +126,25 @@ nim c -d:release -o:isonim-render-serve src/isonim_render_serve.nim
 # 2. Start the bridge with the stub gradient frame source.
 ./isonim-render-serve --port 8765 --static static
 
-# 3. Open http://127.0.0.1:8765/ in a browser.
+# 3. Open the "open" URL it prints (http://127.0.0.1:8765/#token=...) in a
+#    browser.
 ```
+
+The bridge's HTTP side is
+[isonim-tui-serve](https://github.com/metacraft-labs/isonim-tui-serve)'s
+server: the request reader, the `Origin` check, the launch token and the
+WebSocket handshake are its, and this repository adds the hello/F/M/I loop
+that runs on each upgraded socket. Every WebSocket upgrade must present the
+bridge's launch token, as isonim-tui-serve describes: a browser page offers
+the subprotocols `isonim-tui-serve` and `isonim-tui-serve.token.<token>`
+(`static/index.html` reads the token from the URL fragment), and a
+non-browser client sends `launchTokenProtocolHeader(token)`. An upgrade
+without it is answered `401`; one whose `Origin` is neither the bridge's own
+nor in `BridgeConfig.allowedOrigins` is answered `403`. An embedding program
+reads the token from `Server.launchToken`; the command line prints the page
+URL with the token only when its output is a terminal, and
+`--token-file [path]` writes the token to a file (mode `0600`) that is
+removed when the bridge ends, for a supervisor that is not a terminal.
 
 The bridge listens on loopback (`127.0.0.1`) by default. `--address <ip>`
 names another interface, but listening on a non-loopback address requires
@@ -129,7 +152,8 @@ an authentication check, which only a program embedding the bridge can
 configure: `BridgeConfig.authCheck`, a `proc (req: Request): bool` called
 for every HTTP request, the WebSocket upgrade included, before anything
 else handles it (`false` answers `403 Forbidden`, and no `hello` or frames
-are sent). The library ships no check of its own. The CLI therefore
+are sent). The check adds to the launch token and replaces it nowhere. The
+library ships no check of its own. The CLI therefore
 refuses any non-loopback `--address` and exits non-zero. `--port 0` asks
 the kernel for an ephemeral port; the "listening on" line reports the
 address and port that were actually bound.

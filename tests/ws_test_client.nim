@@ -6,9 +6,9 @@
 ## socket through the decoder `clientStateFor(sock)` returns. The two go
 ## together because of how the bridge opens a connection: it writes the
 ## `101 Switching Protocols` response and then, at once, the `hello` M
-## packet (`bridge.handleWebSocketUpgrade` → `bridgeOnce`). Both often
-## arrive in the same `recv` as the response headers, and on a loaded or
-## slow host they nearly always do. The bytes after the header terminator
+## packet (isonim-tui-serve's handshake, then the bridge's `bridgeOnce`).
+## Both often arrive in the same `recv` as the response headers, and on a
+## loaded or slow host they nearly always do. The bytes after the header terminator
 ## are therefore the start of the frame stream, not part of the response.
 ## `connectWs` keeps them and feeds them to the connection's decoder
 ## before the test reads anything else, so the `hello` packet (and any
@@ -20,6 +20,11 @@
 ## The opening handshake is RFC 6455 §4.1 (client requirements) and §4.2.2
 ## (the server's response):
 ## https://www.rfc-editor.org/rfc/rfc6455#section-4
+##
+## Every upgrade must present the bridge's launch token (isonim-tui-serve's
+## handshake, which the bridge uses). `startServer` records each server's
+## token under its port, and `connectWs` presents the token recorded for
+## the port it connects to, unless it is given one.
 
 import std/[asyncdispatch, asyncnet, base64, nativesockets, net,
             random, strutils, tables]
@@ -102,7 +107,7 @@ proc recvSome*(fd: AsyncFD; size: int): Future[string] {.async.} =
 const HeaderTerminator = "\r\n\r\n"
 
 proc handshake*(s: AsyncSocket; host: string;
-                port: int): Future[string] {.async.} =
+                port: int; protocols = ""): Future[string] {.async.} =
   ## Send the upgrade request on the connected socket `s`, wait for the
   ## complete response header and require `101`. Returns every byte the
   ## server sent after the header terminator: the beginning of the frame
@@ -115,6 +120,8 @@ proc handshake*(s: AsyncSocket; host: string;
             "Upgrade: websocket\r\n" &
             "Connection: Upgrade\r\n" &
             "Sec-WebSocket-Key: " & key & "\r\n" &
+            (if protocols.len > 0: "Sec-WebSocket-Protocol: " & protocols & "\r\n"
+             else: "") &
             "Sec-WebSocket-Version: 13\r\n\r\n"
   await s.send(req)
   let fd = AsyncFD(getFd(s))
@@ -153,13 +160,23 @@ proc newWsClientState(): WsClientState =
 # lifetime; `newWsClientState` is private to keep it that way.
 var perSocketState = initTable[int, WsClientState]()
 
-proc connectWs*(port: int): Future[AsyncSocket] {.async.} =
-  ## Connect to `127.0.0.1:port` and complete the opening handshake. The
-  ## connection's decoder (`clientStateFor`) starts out holding the frame
-  ## bytes that arrived together with the `101` response.
+var tokenByPort = initTable[int, string]()
+  ## The launch token of each server `startServer` started, by port.
+
+proc rememberToken*(server: Server) =
+  ## Record `server`'s launch token under its bound port, for `connectWs`.
+  tokenByPort[int(server.boundPort())] = server.launchToken()
+
+proc connectWs*(port: int; token = ""): Future[AsyncSocket] {.async.} =
+  ## Connect to `127.0.0.1:port` and complete the opening handshake,
+  ## presenting `token`, or the token `rememberToken` recorded for `port`.
+  ## The connection's decoder (`clientStateFor`) starts out holding the
+  ## frame bytes that arrived together with the `101` response.
+  let presented = if token.len > 0: token else: tokenByPort.getOrDefault(port)
   let sock = newAsyncSocket()
   await sock.connect("127.0.0.1", Port(port))
-  let early = await handshake(sock, "127.0.0.1", port)
+  let early = await handshake(sock, "127.0.0.1", port,
+                              launchTokenProtocolHeader(presented))
   let state = newWsClientState()
   state.dec.feed(early)
   # A fresh entry REPLACES whatever an earlier, closed socket with the
@@ -203,6 +220,7 @@ proc startServer*(cfg: BridgeConfig): Server =
   asyncCheck task()
   # Drive the dispatcher long enough for the listen socket to bind.
   for i in 0 .. 5: poll(50)
+  rememberToken(server)
   server
 
 proc makeStubConfig*(port: int; backend = "stub"; fps = 20;

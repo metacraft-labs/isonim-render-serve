@@ -9,19 +9,31 @@
 ##      a default that the config reports but the bind ignores is caught.
 ##   2. Every form of non-loopback address (`""`, `0.0.0.0`, `::`, a
 ##      non-loopback IPv4 or IPv6 address, a host name other than
-##      `localhost`) with no `authCheck` is refused by `listen` and by
-##      `serve` with `NonLoopbackBindError` (the type is checked, so a bind
+##      `localhost`) with no `authCheck` is refused by `requireBindAllowed`
+##      with `NonLoopbackBindError`. `listen` and `serve` refuse one the
+##      same way before any socket exists (the type is checked, so a bind
 ##      failure cannot pass for a refusal), and nothing is bound: the port
 ##      is still free afterwards. A positive control shows the probe does
 ##      see a port the bridge holds. Other loopback forms (`127.0.0.2`,
 ##      `localhost`, `::1` where available) start without a check.
-##   3. With an `authCheck` configured, a non-loopback address is accepted,
-##      and the check decides every request: `false` answers 403 to a plain
-##      HTTP request and to a WebSocket upgrade (no `101`, no `hello`, no
-##      frames); `true` lets both through and the upgrade receives `hello`.
+##   3. With an `authCheck` configured, `requireBindAllowed` accepts a
+##      non-loopback address, and the check decides every request: `false`
+##      answers 403 to a plain HTTP request and to a WebSocket upgrade (no
+##      `101`, no `hello`, no frames). The check adds to the launch token
+##      and replaces it nowhere: with `true`, the page is served, an upgrade
+##      without the token is still answered `401`, and the upgrade with it
+##      receives `hello`.
 ##   4. The command-line binary refuses a non-loopback `--address` with a
 ##      non-zero exit and says why, and with no `--address` reports a
 ##      loopback "listening on" line.
+##
+## No test here listens beyond loopback, even when the code under test is
+## wrong: `listen`, `serve` and the command line are only ever given
+## non-loopback addresses this host cannot bind (a TEST-NET address, a
+## documentation IPv6 address, an `.invalid` name), so a missing refusal
+## fails the bind instead of listening; the every-interface forms are
+## checked through `requireBindAllowed`, which opens no socket; and the
+## widened configuration of claim 3 is bound on 127.0.0.1.
 ##   5. `isLoopbackAddress` accepts 127.0.0.0/8, `::1` and `localhost`, and
 ##      nothing else.
 ##
@@ -82,9 +94,16 @@ const NonLoopbackForms = ["", "0.0.0.0", "::", "10.0.0.1", "192.0.2.1",
                           "2001:db8::1", "example.invalid"]
   ## Every form of a non-loopback address the refusal must cover: every
   ## interface (IPv4 and IPv6), specific non-loopback IPv4 and IPv6
-  ## addresses (ones this host need not own: only the refusal's exception
-  ## type is accepted, so a bind failure cannot pass for a refusal), and a
-  ## host name other than `localhost`.
+  ## addresses, and a host name other than `localhost`. Given to
+  ## `requireBindAllowed` only, which opens no socket.
+
+const UnbindableNonLoopbackForms = ["192.0.2.1", "2001:db8::1",
+                                    "example.invalid"]
+  ## The non-loopback addresses `listen`, `serve` and the command line are
+  ## given: TEST-NET-1, the IPv6 documentation prefix and an `.invalid`
+  ## name, which no host owns or resolves. Only the refusal's exception type
+  ## is accepted, so the bind failure a missing refusal would meet cannot
+  ## pass for one.
 
 proc exchange(port: Port; request: string;
               untilClose: bool): Future[string] {.async.} =
@@ -113,6 +132,7 @@ proc httpGet(port: Port): string =
                          "Connection: close\r\n\r\n", untilClose = true)
 
 proc wsUpgradeRaw(port: Port): string =
+  ## An upgrade that presents no launch token.
   waitFor exchange(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n" &
                          "Upgrade: websocket\r\nConnection: Upgrade\r\n" &
                          "Sec-WebSocket-Key: " &
@@ -216,8 +236,14 @@ suite "isonim-render-serve: binds loopback by default":
     when defined(windows):
       skip()
     else:
-      let probeV6 = ipv6LoopbackAvailable()
       for address in NonLoopbackForms:
+        checkpoint("address: \"" & address & "\"")
+        var cfg = makeStubConfig(0)
+        cfg.address = address
+        expect NonLoopbackBindError:
+          requireBindAllowed(cfg)
+      let probeV6 = ipv6LoopbackAvailable()
+      for address in UnbindableNonLoopbackForms:
         checkpoint("address: \"" & address & "\"")
         # The port must start free on every family checked below, or a
         # port another process holds on IPv6 would fail the "still free"
@@ -280,12 +306,17 @@ suite "isonim-render-serve: binds loopback by default":
       writeFile(staticDir / "index.html", "served")
       defer: removeDir(staticDir)
       var cfg = makeStubConfig(0, backend = "auth-probe")
-      cfg.address = "0.0.0.0"
       cfg.staticDir = staticDir
       cfg.authCheck = gatedCheck(gate)
+      # The widened configuration is accepted ...
+      var widened = cfg
+      widened.address = "0.0.0.0"
+      requireBindAllowed(widened)
+      # ... and is exercised bound on loopback (see the module comment).
+      cfg.address = "127.0.0.1"
       let server = newServer(cfg)
       server.listen()
-      check server.boundAddress() == "0.0.0.0"
+      check server.boundAddress() == "127.0.0.1"
       let port = server.boundPort()
       asyncCheck runAcceptLoop(server)
 
@@ -298,21 +329,25 @@ suite "isonim-render-serve: binds loopback by default":
       check "101 Switching" notin deniedWs
       check gate.checks == 2
 
-      # Admitted: the page is served, and the upgrade completes and
-      # receives the `hello` M packet first.
+      # Admitted by the check: the page is served; an upgrade without the
+      # launch token is still refused before the protocol switch; the
+      # upgrade with it completes and receives the `hello` M packet first.
       gate.allow = true
       let served = httpGet(port)
       check served.startsWith("HTTP/1.1 200")
       check served.endsWith("served")
+      let noToken = wsUpgradeRaw(port)
+      check noToken.startsWith("HTTP/1.1 401")
+      check "101 Switching" notin noToken
       proc hello(): Future[string] {.async.} =
-        let sock = await connectWs(int(port))
+        let sock = await connectWs(int(port), server.launchToken())
         let msg = await recvOneMessage(sock, clientStateFor(sock))
         sock.close()
         doAssert msg.complete, "no message after the upgrade"
         return parseJson(decodeMeta(stringToBytes(msg.payload)).json)[
           "backend"].getStr
       check waitFor(hello()) == "auth-probe"
-      check gate.checks == 4
+      check gate.checks == 5
       pumpDispatcher(200)
       server.close()
 
@@ -321,7 +356,7 @@ suite "isonim-render-serve: binds loopback by default":
       skip()
     else:
       let exe = cliBinary()
-      for address in ["0.0.0.0", ""]:
+      for address in UnbindableNonLoopbackForms:
         let (output, exitCode) = runCliToExit(
           exe, ["--address", address, "--port", "0"])
         check exitCode != 0
