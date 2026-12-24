@@ -72,6 +72,17 @@ jobs:
           env-flavor: reprobuild
           gh-token: ${{ steps.ci_token.outputs.token }}
 
+      - name: Provision the declared tools from archives (Windows)
+        # The recipes default to `path` provisioning, which only looks tools up
+        # on PATH. Elsewhere the flake dev shell puts them there. Windows has no
+        # such shell, so `just` (declared by this recipe and by both siblings')
+        # was missing: "Requested command not found: just". In `tarball` mode
+        # `repro` downloads each declared tool instead. The variable reaches
+        # every later step, `repro exec` in the siblings included.
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "REPRO_TOOL_PROVISIONING=tarball" >> "$GITHUB_ENV"
+
       - name: Build the renderer shims with their owners' recipes
         # The tests load the GPUI and Freya renderer shims, Rust cdylibs owned
         # by isonim-gpui and isonim-freya, and each is built here with its
@@ -89,6 +100,10 @@ jobs:
         # workspace: each sibling's repro.lock pins `isonim` at another revision
         # than this repository's lock does ("cross-repo producer ... source
         # revision mismatch").
+        #
+        # `shell: bash` so that a failed first build fails the step on Windows
+        # too: the default there, PowerShell, goes on to the next line.
+        shell: bash
         run: |
           (cd ../isonim-gpui && repro exec . -- just rust-build)
           (cd ../isonim-freya && repro exec . -- just rust-build)
