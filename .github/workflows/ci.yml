@@ -24,6 +24,7 @@ on:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Lint
     strategy:
       fail-fast: false
@@ -54,6 +55,7 @@ jobs:
   # duplicate of its `repro test` step. Heavy commands take a RunQuota lease
   # through the Justfile's `{{rq}}` prefix where the runner has RunQuota.
   test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test (orc/release+debug/threads:on)
     strategy:
       fail-fast: false
@@ -88,6 +90,7 @@ jobs:
           retention-days: 30
 
   charter-matrix:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Charter (${{ matrix.mm }}/${{ matrix.mode }}/threads:${{ matrix.threads }})
     strategy:
       fail-fast: false
