@@ -46,7 +46,7 @@ jobs:
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
     runs-on: ${{ contains(matrix.runner, 'linux') && contains(matrix.runner, 'arm64') && fromJSON(needs.choose-linux-arm64.outputs.runs_on) || matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
@@ -55,7 +55,7 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just lint
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lint-logs-${{ join(matrix.runner, '-') }}
           path: test-logs/
@@ -80,7 +80,7 @@ jobs:
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
     runs-on: ${{ contains(matrix.runner, 'linux') && contains(matrix.runner, 'arm64') && fromJSON(needs.choose-linux-arm64.outputs.runs_on) || matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
@@ -100,7 +100,7 @@ jobs:
           (cd ../isonim-freya && dev-exec just rust-build)
       - run: dev-exec just test-matrix
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-logs-${{ join(matrix.runner, '-') }}
           path: test-logs/
@@ -121,7 +121,7 @@ jobs:
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
     runs-on: ${{ contains(matrix.runner, 'linux') && contains(matrix.runner, 'arm64') && fromJSON(needs.choose-linux-arm64.outputs.runs_on) || matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
@@ -141,7 +141,7 @@ jobs:
           (cd ../isonim-freya && dev-exec just rust-build)
       - run: dev-exec just _matrix ${{ matrix.mm }} ${{ matrix.mode }} ${{ matrix.threads }}
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: charter-${{ matrix.mm }}-${{ matrix.mode }}-${{ matrix.threads }}-${{ join(matrix.runner, '-') }}
           path: test-logs/
