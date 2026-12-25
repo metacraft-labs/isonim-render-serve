@@ -209,7 +209,10 @@
             src = ./.;
             installPhase = ''
               mkdir -p $out
-              cp -R src isonim_render_serve.nimble README.md LICENSE static $out/
+              cp -R src isonim_render_serve.nimble LICENSE static $out/
+              # README.md is a symlink to AGENTS.md: copy the text, because a
+              # link would point at a file that the package does not contain.
+              cp -L README.md $out/
             '';
           };
         };
