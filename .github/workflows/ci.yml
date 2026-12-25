@@ -31,25 +31,11 @@ jobs:
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
     runs-on: ${{ matrix.runner }}
     steps:
-      # The manifest repo holding the workspace locks (metacraft-manifests) is
-      # private, so `secrets.GITHUB_TOKEN` cannot read it. Mint an installation
-      # token from the org's CI Token Provider app instead. The app id is an ORG
-      # VARIABLE and only the private key is a secret -- `secrets.
-      # CI_TOKEN_PROVIDER_APP_ID` does not exist and expands to the empty string.
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ vars.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - uses: actions/checkout@v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       - run: dev-exec just lint
@@ -75,25 +61,11 @@ jobs:
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
     runs-on: ${{ matrix.runner }}
     steps:
-      # The manifest repo holding the workspace locks (metacraft-manifests) is
-      # private, so `secrets.GITHUB_TOKEN` cannot read it. Mint an installation
-      # token from the org's CI Token Provider app instead. The app id is an ORG
-      # VARIABLE and only the private key is a secret -- `secrets.
-      # CI_TOKEN_PROVIDER_APP_ID` does not exist and expands to the empty string.
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ vars.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - uses: actions/checkout@v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       # The tests load the GPUI and Freya renderer shims, Rust cdylibs owned by
@@ -126,25 +98,11 @@ jobs:
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
     runs-on: ${{ matrix.runner }}
     steps:
-      # The manifest repo holding the workspace locks (metacraft-manifests) is
-      # private, so `secrets.GITHUB_TOKEN` cannot read it. Mint an installation
-      # token from the org's CI Token Provider app instead. The app id is an ORG
-      # VARIABLE and only the private key is a secret -- `secrets.
-      # CI_TOKEN_PROVIDER_APP_ID` does not exist and expands to the empty string.
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ vars.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - uses: actions/checkout@v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
       # The tests load the GPUI and Freya renderer shims, Rust cdylibs owned by
