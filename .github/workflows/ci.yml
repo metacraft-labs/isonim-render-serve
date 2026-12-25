@@ -23,14 +23,28 @@ on:
     branches: [main, dev, stable]
 
 jobs:
+  # Linux arm64 jobs run on GitHub's own ARM runners. The called workflow
+  # makes the choice, with our runners as the fallback.
+  choose-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
   lint:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
     name: Lint
     strategy:
       fail-fast: false
       matrix:
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ contains(matrix.runner, 'linux') && contains(matrix.runner, 'arm64') && fromJSON(needs.choose-linux-arm64.outputs.runs_on) || matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
@@ -56,12 +70,15 @@ jobs:
   # through the Justfile's `{{rq}}` prefix where the runner has RunQuota.
   test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
     name: Test (orc/release+debug/threads:on)
     strategy:
       fail-fast: false
       matrix:
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ contains(matrix.runner, 'linux') && contains(matrix.runner, 'arm64') && fromJSON(needs.choose-linux-arm64.outputs.runs_on) || matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
@@ -91,6 +108,9 @@ jobs:
 
   charter-matrix:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
     name: Charter (${{ matrix.mm }}/${{ matrix.mode }}/threads:${{ matrix.threads }})
     strategy:
       fail-fast: false
@@ -99,7 +119,7 @@ jobs:
         mode: [debug, release]
         threads: [on, off]
         runner: [[self-hosted, linux, x64], [self-hosted, linux, arm64], [self-hosted, macos, arm64]]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ contains(matrix.runner, 'linux') && contains(matrix.runner, 'arm64') && fromJSON(needs.choose-linux-arm64.outputs.runs_on) || matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup dev env (clones .github/sibling-repos at lock revisions)
