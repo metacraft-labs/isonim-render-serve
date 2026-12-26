@@ -38,11 +38,14 @@ when defined(macosx):
   import std/[asyncdispatch, asyncnet, random]
 
   import isonim_cocoa/renderer
+  import isonim_cocoa/objc_runtime
+  import isonim_cocoa/appkit/navigation
 
   import task_app/main_cocoa as cocoa_app
 
   import isonim_render_serve
   import isonim_render_serve/adapters/cocoa_adapter
+  import isonim_render_serve/adapters/cocoa_metal_capture
   import isonim_render_serve/element_tree_attrs
   import ./ws_test_client
 
@@ -151,6 +154,57 @@ when defined(macosx):
       # their own small areas on top, leaving the parent layer
       # visible across most of the canvas.
       check redDominant > (frame.width * frame.height) div 2
+
+    test "a tab view's labels are drawn in the captured frame":
+      ## Since macOS 26 an NSTabView's tab strip is a SwiftUI-hosted
+      ## segmented control that builds the layers drawing its labels
+      ## during its first display, so a single
+      ## `cacheDisplayInRect:toBitmapImageRep:` pass streams a strip with
+      ## no labels. Each capture path must draw them. The adapter forces
+      ## the dark appearance, which draws the labels light on a
+      ## transparent strip, so this counts text edges rather than dark
+      ## pixels: horizontally adjacent pixels in the tab strip (the top 30
+      ## rows of a 300 x 200 frame) whose luminance differs by at least
+      ## 40. Labels make hundreds; a strip with empty labels only has its
+      ## bezel's few, so the two frames must differ by many.
+      proc stripEdges(px: seq[byte]; w: int): int =
+        proc lum(i: int): int =
+          (299 * int(px[i]) + 587 * int(px[i + 1]) +
+           114 * int(px[i + 2])) div 1000
+        for y in 0 ..< 30:
+          for x in 0 ..< w - 1:
+            let i = (y * w + x) * 4
+            if abs(lum(i) - lum(i + 4)) >= 40:
+              inc result
+
+      proc tabFrame(labels: array[3, string];
+                    path: CocoaCapturePath): seq[byte] =
+        resetTree()
+        resetCallbacks()
+        let r = CocoaRenderer()
+        let tv = r.createElement("tab-view")
+        for label in labels:
+          tabViewAddTab(Id(tv), label, Id(r.createElement("div")))
+        let src = newCocoaFrameSource(r, tv, width = 300, height = 200,
+                                      capturePath = path)
+        let frame = src.renderFrame()
+        check frame.width == 300
+        check frame.height == 200
+        frame.pixels
+
+      var frames: seq[seq[byte]]
+      for path in [ccpAppKit, ccpMetal]:
+        if path == ccpMetal and not isMetalCaptureAvailable():
+          continue
+        checkpoint "capture path " & capturePathName(path)
+        let labelled = tabFrame(["Alpha", "Beta", "Gamma"], path)
+        let unlabelled = tabFrame(["", "", ""], path)
+        check stripEdges(labelled, 300) - stripEdges(unlabelled, 300) >= 300
+        frames.add labelled
+      # Both paths stream the same pixels, so a fall-back from Metal to
+      # AppKit does not change the frame.
+      if frames.len == 2:
+        check frames[0] == frames[1]
 
     test "manifest layout honors explicit padding and gap attributes":
       resetTree()

@@ -192,6 +192,10 @@ type
     mode*: CocoaCaptureMode
     windowId*: uint32  ## ignored unless mode == ccmWindowScreencap
     capturePath*: CocoaCapturePath
+    unsettledTicks*: int
+      ## How many ``renderFrame`` calls in a row found the view unsettled
+      ## (see "A view that does not settle" in ``renderFrame``); 0 once a
+      ## capture settles again.
 
 when defined(macosx):
   ## macOS implementation — real `bitmapImageRepForCachingDisplayInRect`
@@ -662,6 +666,10 @@ when defined(macosx):
     ## nearest-neighbor downscales the (point ≠ pixel) rep so the
     ## payload length still equals `width * height * 4`.
     ##
+    ## Raises `FrameNotReadyError` when the view did not settle (its
+    ## consecutive capture passes kept differing): the bridge skips the
+    ## tick and asks again on the next one.
+    ##
     ## The `ccmWindowScreencap` capture mode is documented in the
     ## module header as a fallback for AppKit headless degradation;
     ## RS-M5 ships only the primary `ccmHeadless` path. A future
@@ -680,6 +688,17 @@ when defined(macosx):
     # pass uses ``parentH`` to flip our top-down ``y`` into NSView's
     # bottom-up frame y. With ``parentH = h`` the root's NS-y is 0,
     # which is what we want for the capture target.
+    #
+    # The adapter owns these frames, so it first declares the subtree
+    # externally laid out. Otherwise each list (`ul` / `ol`, an
+    # NSStackView) arranges its rows itself, and the
+    # `layoutSubtreeIfNeeded` both capture helpers run before drawing
+    # replaces the frames set below with the stack's own layout (the
+    # first row took the whole list and the others collapsed to 0 px).
+    # Idempotent and cheap; repeated every frame so a root whose
+    # children were rebuilt since the last frame is covered too, while
+    # rows attached between frames inherit the mode on attach.
+    src.renderer.setExternallyLaidOut(src.root)
     layoutTreeForCapture(src.renderer, src.root, h, 0, 0, w, h)
     # M-EVP-14 Wave Y (Y-1): pin the global + per-view appearance to
     # NSAppearanceNameDarkAqua so NSPopUpButtonCell / NSMenu / NSSwitch
@@ -700,17 +719,41 @@ when defined(macosx):
     # helper returns a zero-length buffer for this frame (rare — usually
     # a transient GPU loss, sandboxing edge case, or unexpectedly nil
     # CALayer on a non-layer-backed view).
+    #
+    # A view that does not settle. Both capture paths draw the view until
+    # two consecutive passes are identical, and raise
+    # ``CaptureNotSettledError`` when five passes never agree (an
+    # animation, a control still building what it draws): no pass can be
+    # trusted to be what the screen shows, so isonim-cocoa does not hand
+    # one out. That is a state of the view, not a broken capture, so it
+    # must not end the stream: the frame is skipped (``FrameNotReadyError``
+    # tells the bridge to send nothing this tick), the client keeps the
+    # last frame it got, and the next tick captures again. The Metal path
+    # does not fall back to AppKit here: it captures through the same
+    # passes. One warning per run of skipped frames, and one when the
+    # view settles again, so an animating view does not flood the log.
     var pixels: seq[byte]
     var actualPath = src.capturePath
-    if src.capturePath == ccpMetal:
-      pixels = captureViewMetal(Id(src.root), w, h)
-      if pixels.len != w * h * 4:
-        # Transient failure: degrade to AppKit for this frame. We do
-        # NOT mutate ``src.capturePath`` — the next tick re-probes Metal.
+    try:
+      if src.capturePath == ccpMetal:
+        pixels = captureViewMetal(Id(src.root), w, h)
+        if pixels.len != w * h * 4:
+          # Transient failure: degrade to AppKit for this frame. We do
+          # NOT mutate ``src.capturePath`` — the next tick re-probes Metal.
+          pixels = cocoa_capture.captureViewRgba(Id(src.root), w, h)
+          actualPath = ccpAppKit
+      else:
         pixels = cocoa_capture.captureViewRgba(Id(src.root), w, h)
-        actualPath = ccpAppKit
-    else:
-      pixels = cocoa_capture.captureViewRgba(Id(src.root), w, h)
+    except cocoa_capture.CaptureNotSettledError as e:
+      inc src.unsettledTicks
+      if src.unsettledTicks == 1:
+        stderr.writeLine "cocoa_adapter: frame skipped (", e.msg,
+          "); capturing again on each tick"
+      raise newException(FrameNotReadyError, e.msg, e)
+    if src.unsettledTicks > 0:
+      stderr.writeLine "cocoa_adapter: the view settled after ",
+        src.unsettledTicks, " skipped frame(s)"
+      src.unsettledTicks = 0
     discard actualPath  # retained for future "which path actually ran this tick" telemetry
     if pixels.len != w * h * 4:
       # Both paths failed. Treat as a hard error — the bridge expects

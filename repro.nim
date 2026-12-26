@@ -47,30 +47,59 @@
 ##   test`` materialise the runnable closure (each execute edge
 ##   transitively depends on its build edge).
 ##
-## **Compile flags.** Each BUILD edge reproduces the repo's DEFAULT
-## matrix point — ``just test`` → ``test-orc`` → ``_matrix orc release
-## on`` → ``nim c … --mm:orc -d:release --threads:on``: ``--mm:orc`` via
-## ``mm:``, ``-d:release`` via ``defines:``, ``--threads:on`` via the
-## wrapper's default ``threadsOn`` (this repo's async bridge +
-## subprocess codec paths use ``asyncdispatch`` / ``osproc``, so
-## ``--threads:on`` is meaningful). ``--path:src --path:tests`` is
-## threaded via the edge's ``paths:`` slot (``src`` is also carried in
-## ``extraInputs`` so the whole module tree is a declared input). The
-## repo SHIPS a ``config.nims`` that nim reads from the repo tree at
-## compile time; it lifts ``-d:withCodecWebP`` + ``-d:withInProcessWebP``
-## (so the WebP encoder facade + in-process libwebp FFI are compiled in)
-## and adds sibling ``--path:`` switches for not-yet-landed renderer
-## repos — the latter are missing-dir path switches that nim ignores
-## with a warning, so the LEAF closure still compiles cleanly on this
-## host. The ``--styleCheck:usages --styleCheck:error`` switches from
-## ``nim-flags`` are style toggles that don't change the produced binary
-## and aren't part of the typed ``nim c`` surface, so they're omitted —
-## the corpus compiles + runs identically.
+## **Compile flags.** Each BUILD edge reproduces a point of the
+## ``Justfile``'s ``_matrix`` — ``nim c … --mm:orc -d:<profile>
+## --threads:on``: ``--mm:orc`` via ``mm:``, ``-d:release`` / ``-d:debug``
+## via ``defines:``, ``--threads:on`` via the wrapper's default
+## ``threadsOn`` (this repo's async bridge + subprocess codec paths use
+## ``asyncdispatch`` / ``osproc``, so ``--threads:on`` is meaningful).
+## ``--path:src --path:tests`` is threaded via the edge's ``paths:`` slot
+## (``src`` is also carried in ``extraInputs`` so the whole module tree is
+## a declared input). The repo SHIPS a ``config.nims`` that nim reads from
+## the repo tree at compile time; it lifts ``-d:withCodecWebP`` +
+## ``-d:withInProcessWebP`` (so the WebP encoder facade + in-process
+## libwebp FFI are compiled in) and adds sibling ``--path:`` switches for
+## not-yet-landed renderer repos — the latter are missing-dir path
+## switches that nim ignores with a warning, so the LEAF closure still
+## compiles cleanly on this host. The ``--styleCheck:usages
+## --styleCheck:error`` gate is not a flag of the typed ``nim c`` calls;
+## the repo-root ``config.nims`` switches it on for every compile in the
+## checkout, so every edge here enforces it exactly as the ``Justfile``'s
+## ``nim-flags`` do.
+##
+## **This graph is what ``just build`` and ``just test`` run** (they are
+## ``repro build`` and ``repro test``), so it carries every leg the direct
+## recipes ran, and must keep doing so:
+##
+## * ``just test`` was ``test-orc``: ``_matrix orc release on`` and
+##   ``_matrix orc debug on`` over the ``Justfile``'s ``tests`` list.
+##   Every suite here has a release build/execute pair (binary
+##   ``build/test-bin/<stem>``), and every suite in that list
+##   (``justfileMatrixSuites`` below) also has a debug pair
+##   (``--mm:orc -d:debug --threads:on``, binary
+##   ``build/test-bin/<stem>_debug``, its own nimcache). The suites the
+##   graph runs beyond that list keep the release point only, as before.
+## * ``just build`` compiled the server (``test-logs/isonim_render_serve``)
+##   and every suite in that list at the release point. The server is a
+##   ``nim.c`` edge with that same output, collected as ``server``; a bare
+##   ``repro build`` builds it along with both profiles of every suite (it
+##   leaves out only the ``test`` collection's execute edges).
 ##
 ## **Codec provisioning.** The nix dev shell supplies ``libwebp`` on
-## ``LD_LIBRARY_PATH`` (flake ``packages``), so the in-process libwebp
-## FFI (``adapters/webp_libwebp_ffi.nim``) is LIVE and the WebP codec
-## tests exercise the real encoder. The shell does NOT ship ``ffmpeg``,
+## ``LD_LIBRARY_PATH`` (flake ``packages``). The in-process libwebp
+## binding (``adapters/webp_libwebp_ffi.nim``) loads it at RUN time, on
+## first use, so wherever a test's run-edge has that environment the
+## WebP codec tests exercise the real encoder. Under ``repro test`` the
+## run-edges get it from the ``devEnv:`` below (reprobuild v0.2.25 and
+## later); the BUILD edges do not, so their compile-time ``pkg-config``
+## probe finds nothing and the binary resolves libwebp by soname through
+## the run-edge's loader path (the binding's header, "Which library is
+## loaded"). Where libwebp is absent (a reprobuild before v0.2.25;
+## Windows, whose ``devEnv:`` arm is empty) every binary still starts,
+## the in-process arms ``skip()``, and the encoder facade falls back to
+## ffmpeg; ``test_webp_ffi_absent_library`` holds that on every host by
+## pointing the binding at a library that does not exist. The shell does
+## NOT ship ``ffmpeg``,
 ## so the subprocess-fallback arms of the WebP tests
 ## (``test_webp_inprocess_subprocess_parity`` and the ffmpeg-only cases
 ## in ``test_webp_encoder_lifecycle`` / ``test_webp_inprocess_encoder_*``)
@@ -290,6 +319,13 @@ type
       ## The test asserts a wall-clock budget. Its execute edge runs after
       ## every other edge of the test graph (see the header, "Budget tests
       ## run last").
+    extraInputs: seq[string]
+      ## Files the compile reads besides ``src`` and the imported modules,
+      ## declared on the BUILD edge: a per-test ``<stem>.nims`` that Nim
+      ## loads beside the test's main module.
+    runtimeInputs: seq[string]
+      ## Checkout paths the test reads at RUN time, declared on its
+      ## EXECUTE edge (empty for a test that reads only its binary).
 
 const serialPoolName = "isonim_render_serve.bridge-serial"
 
@@ -364,11 +400,37 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
     binary: "build/test-bin/test_element_tree_delta_codec_roundtrip", pool: ""),
   RenderServeTestSpec(source: "tests/test_story_dispatch_sink.nim",
     binary: "build/test-bin/test_story_dispatch_sink", pool: ""),
+  # The retired-API gate: reads the checkout's sources and Markdown at run
+  # time (no socket, no child, no shim). Run in parallel.
+  RenderServeTestSpec(source: "tests/test_no_legacy_isonim_apis.nim",
+    binary: "build/test-bin/test_no_legacy_isonim_apis", pool: "",
+    runtimeInputs: @["src", "tests", "static", "scripts", "README.md",
+                     "AGENTS.md", "config.nims", "isonim_render_serve.nimble",
+                     "repro.nim"]),
+  # The worktree-local nimcache contract of the repo-root ``config.nims``:
+  # probes the compiler (baked in at compile time) with ``nim dump``
+  # (config evaluation only: no compile, no socket, no child that
+  # outlives it) over the files declared below, and checks that this
+  # binary was itself compiled with a checkout-local nimcache, which the
+  # ``buildNimUnittest`` edge satisfies by placing it under ``build/``.
+  # Run in parallel.
+  RenderServeTestSpec(source: "tests/test_nimcache_is_worktree_local.nim",
+    binary: "build/test-bin/test_nimcache_is_worktree_local", pool: "",
+    runtimeInputs: @["config.nims", "isonim_render_serve.nimble",
+                     "src/isonim_render_serve.nim",
+                     "tests/test_nimcache_is_worktree_local.nim"]),
   # --- In-process-only WebP encoder lifecycle -----------------------
   # Probes libwebp directly (in-process FFI, live in the dev shell); no
   # wall-clock assertion, so it stays unpooled/parallel.
   RenderServeTestSpec(source: "tests/test_webp_inprocess_encoder_lifecycle.nim",
     binary: "build/test-bin/test_webp_inprocess_encoder_lifecycle", pool: ""),
+  # The same binding with libwebp made absent by its per-test
+  # ``.nims`` (``-d:isonimLibwebpPath`` naming a file that never exists):
+  # the binary must start and the facade must not pick the in-process
+  # encoder. Spawns nothing, measures no time: unpooled.
+  RenderServeTestSpec(source: "tests/test_webp_ffi_absent_library.nim",
+    binary: "build/test-bin/test_webp_ffi_absent_library", pool: "",
+    extraInputs: @["tests/test_webp_ffi_absent_library.nims"]),
   # --- Wall-clock LATENCY-BUDGET tests (capacity-1 serial pool) -----
   # These assert a per-call / per-frame wall-clock budget (element-tree
   # delta < 1 ms/call; in-process WebP encode median < 16 ms @ 1280x800).
@@ -405,6 +467,18 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
     binary: "build/test-bin/test_input_keyboard_roundtrip", pool: serialPoolName),
   RenderServeTestSpec(source: "tests/test_protocol_violation_close.nim",
     binary: "build/test-bin/test_protocol_violation_close", pool: serialPoolName),
+  # A frame source with no frame for a tick: the real bridge on a real
+  # socket must skip the tick and keep streaming.
+  RenderServeTestSpec(source: "tests/test_bridge_frame_not_ready.nim",
+    binary: "build/test-bin/test_bridge_frame_not_ready", pool: serialPoolName),
+  # The bind policy: the loopback default read back from the bound socket,
+  # the refusal of a non-loopback address without an authentication check,
+  # that check gating plain and upgrade requests, and the CLI, which the
+  # test compiles from ``src`` at run time (so ``src`` and ``config.nims``
+  # are run-time inputs and ``nim`` a run-time tool).
+  RenderServeTestSpec(source: "tests/test_serve_binds_loopback_by_default.nim",
+    binary: "build/test-bin/test_serve_binds_loopback_by_default",
+    pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
   RenderServeTestSpec(source: "tests/test_v_packet_emission.nim",
     binary: "build/test-bin/test_v_packet_emission", pool: serialPoolName),
   RenderServeTestSpec(source: "tests/test_bridge_hello_static_frame_source.nim",
@@ -456,6 +530,17 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
   # would spawn the async bridge server (import ./ws_test_client).
   RenderServeTestSpec(source: "tests/test_cocoa_adapter_macos_only.nim",
     binary: "build/test-bin/test_cocoa_adapter_macos_only", pool: serialPoolName),
+  # The adapter's list-row frames survive a capture: on macOS the real
+  # task_app tree through the real ``CocoaRenderer``, no socket; elsewhere
+  # the body is ``when defined(macosx)``-gated out and the suite skips.
+  RenderServeTestSpec(source: "tests/test_cocoa_adapter_list_rows_macos_only.nim",
+    binary: "build/test-bin/test_cocoa_adapter_list_rows_macos_only", pool: ""),
+  # A Cocoa view whose capture never settles skips frames: on macOS it
+  # drives the real bridge on a real socket (hence the pool); elsewhere it
+  # is gated out like the suite above.
+  RenderServeTestSpec(source: "tests/test_cocoa_adapter_unsettled_macos_only.nim",
+    binary: "build/test-bin/test_cocoa_adapter_unsettled_macos_only",
+    pool: serialPoolName),
   # Streaming / input-routing suites: spawn the async server + WS client
   # (import ./ws_test_client) and instantiate the task_app demo as the
   # frame source → serial pool (same rationale as the bridge tests).
@@ -494,20 +579,62 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
     binary: "build/test-bin/test_bridge_manifest_key_kind_propagates", pool: serialPoolName),
 ]
 
+# The suites in the ``Justfile``'s ``tests`` list, which its ``_matrix``
+# runs at every point and which the former ``just test`` (``test-orc``)
+# ran at the release AND the debug point. Each also gets a debug
+# build/execute pair here. Keep this list equal to that one: a suite
+# missing here loses its debug run under ``just test``. Every entry must
+# name a suite of ``renderServeTestSpecs`` (checked in the ``build:``
+# block, so a misspelt entry fails the recipe instead of being ignored).
+const justfileMatrixSuites = [
+  "tests/test_packet_codec_roundtrip.nim",
+  "tests/test_ws_frame_codec.nim",
+  "tests/test_ws_test_client_keeps_early_bytes.nim",
+  "tests/test_bridge_hello_first.nim",
+  "tests/test_bridge_stub_frame_source.nim",
+  "tests/test_bridge_input_roundtrip.nim",
+  "tests/test_protocol_violation_close.nim",
+  "tests/test_serve_binds_loopback_by_default.nim",
+  "tests/test_gpui_adapter_renderframe.nim",
+  "tests/test_gpui_adapter_streams_task_app.nim",
+  "tests/test_gpui_input_routes_to_fireevent.nim",
+  "tests/test_diff_region_encoder.nim",
+  "tests/test_bridge_diff_streaming.nim",
+  "tests/test_browser_diff_decoder.nim",
+  "tests/test_freya_adapter_renderframe.nim",
+  "tests/test_freya_adapter_streams_task_app.nim",
+  "tests/test_freya_input_routes_to_fireevent.nim",
+  "tests/test_freya_render_budget.nim",
+  "tests/test_cocoa_adapter_compile.nim",
+  "tests/test_cocoa_adapter_macos_only.nim",
+  "tests/test_cocoa_adapter_list_rows_macos_only.nim",
+  "tests/test_cocoa_adapter_unsettled_macos_only.nim",
+  "tests/test_bridge_frame_not_ready.nim",
+  "tests/test_android_adapter_compile.nim",
+  "tests/test_nimcache_is_worktree_local.nim",
+  "tests/test_webp_ffi_absent_library.nim",
+  "tests/test_no_legacy_isonim_apis.nim",
+]
+
 package isonim_render_serve:
   # ``repro exec`` (CI's ``dev-exec`` under ci-reprobuild.yml, which runs
   # ``just build`` / ``just test`` through it) activates the flake's dev
   # shell, as the isonim-gpui and isonim-freya recipes do. Those recipes
   # need more than the ``uses:`` toolchain: ``libwebp`` on the loader path
-  # for the in-process WebP encoder, ``nim`` on PATH for the cross-compile
-  # gate tests, and ``markdownlint-cli2`` / ``nixfmt`` for ``just lint``.
+  # for the in-process WebP encoder, and ``markdownlint-cli2`` / ``nixfmt``
+  # for ``just lint``.
   #
-  # This does NOT reach the actions of ``repro build`` / ``repro test``:
-  # they inherit the environment ``repro`` itself was started in. Started
-  # outside the dev shell (as ci-reprobuild.yml starts them), the bridge
-  # tests fail with "could not load: libwebp.so.7" and the cross-compile
-  # gate tests with "nim: command not found"; reprobuild has no ``libwebp``
-  # package to declare here.
+  # Under ``repro build`` / ``repro test`` it reaches the test RUN-edges
+  # (the members of ``test``) only, and only with reprobuild v0.2.25 or
+  # later (reprobuild ``d9195463b``; reprobuild-pm ``spec/CLI/test.md``
+  # § "The Dev Environment Of Run-Edges"). The BUILD (compile) edges keep
+  # the environment ``repro`` was started in, and so does every edge under
+  # an older reprobuild. A run-edge without it runs the WebP tests on the
+  # ffmpeg fallback (or skips their encoder arms) rather than failing:
+  # ``webp_libwebp_ffi`` loads libwebp at run time, and a binary that
+  # cannot load it still starts. The cross-compile gate tests start the
+  # compiler that built them, so they need no ``nim`` on PATH.
+  # reprobuild has no ``libwebp`` package to declare in ``uses:``.
   devEnv:
     when not defined(windows):
       useFlakeDevShell()
@@ -576,25 +703,29 @@ package isonim_render_serve:
 
   build:
     # Two-edge test template (Package-Model.md §"The test template"): one
-    # compile BUILD edge + one EXECUTE edge per LEAF test file. BUILD
-    # halves collect into ``test-builds`` (compile verification); EXECUTE
-    # halves into ``test`` so ``repro test`` / ``repro build test``
-    # materialise the runnable closure (each execute edge transitively
-    # depends on its build edge).
+    # compile BUILD edge + one EXECUTE edge per LEAF test file and per
+    # profile. BUILD halves collect into ``test-builds`` (compile
+    # verification); EXECUTE halves into ``test`` so ``repro test`` /
+    # ``repro build test`` materialise the runnable closure (each execute
+    # edge transitively depends on its build edge).
     #
-    # Compile flags reproduce the repo's default matrix point
-    # (``just test`` → ``_matrix orc release on``):
+    # Compile flags reproduce the ``Justfile``'s ``_matrix`` points
+    # (``just test`` was ``_matrix orc release on`` then ``_matrix orc
+    # debug on``):
     #   * ``paths = @["src", "tests"]``  — ``--path:src --path:tests``.
-    #   * ``defines = @["release"]``     — ``-d:release`` (the repo's
-    #     ``config.nims`` lifts ``-d:withCodecWebP`` /
-    #     ``-d:withInProcessWebP`` automatically at compile time).
+    #   * ``defines = @[profile]``       — ``-d:release`` or ``-d:debug``
+    #     (the repo's ``config.nims`` lifts ``-d:withCodecWebP`` /
+    #     ``-d:withInProcessWebP`` and the style gate automatically at
+    #     compile time).
     #   * ``mm = "orc"``                 — ``--mm:orc``.
     #   * ``threadsOn`` (default true)   — ``--threads:on``.
     var testBuildActions: seq[BuildActionDef] = @[]
     var testExecuteActions: seq[BuildActionDef] = @[]
 
     # Capacity-1 pool serialising the async-server bridge tests + the
-    # ffmpeg-forking WebP tests (mirrors isonim-tui-serve's bridge pool).
+    # ffmpeg-forking WebP tests (mirrors isonim-tui-serve's bridge pool),
+    # in both profiles: a debug and a release run of the same suite would
+    # otherwise race for the same ephemeral ports.
     let serialPool = buildPool(serialPoolName, 1'u32)
     discard serialPool
 
@@ -618,12 +749,17 @@ package isonim_render_serve:
       if lastSlash >= 0: spec.binary[lastSlash + 1 .. ^1]
       else: spec.binary
 
-    proc emitTestBuild(spec: RenderServeTestSpec): BuildNimUnittestBuildEdge =
+    proc emitTestBuild(spec: RenderServeTestSpec;
+                       profile: string): BuildNimUnittestBuildEdge =
+      ## ``profile`` is the ``-d:`` the ``Justfile``'s ``_matrix`` passes.
+      ## ``spec.binary`` already carries the profile's suffix (see
+      ## ``testPoints`` below), so binaries, nimcaches (keyed on the
+      ## binary's name) and action ids of the two profiles never collide.
       let stem = testStem(spec)
       result = buildNimUnittest.build(
         source = spec.source,
         binary = spec.binary,
-        defines = @["release"],
+        defines = @[profile],
         paths = @["src", "tests"],
         mm = "orc",
         # Bake the absolute Freya-shim rpath so a binary that constructs a
@@ -631,7 +767,7 @@ package isonim_render_serve:
         # ``libfreya_nim_shim.so`` at run time with no ``LD_LIBRARY_PATH``
         # (harmless unused rpath on binaries that never load the shim).
         extraPassL = @["-Wl,-rpath," & freyaShimRpath],
-        extraInputs = @["src"],
+        extraInputs = @["src"] & spec.extraInputs,
         actionId = "isonim_render_serve.test_build." & stem)
 
     proc emitTestExecute(spec: RenderServeTestSpec;
@@ -647,6 +783,7 @@ package isonim_render_serve:
           actionId = "isonim_render_serve.test_execute." & stem,
           after = after,
           requiredBinaries = shimRuntime,
+          extraInputs = spec.runtimeInputs,
           pool = spec.pool,
           registerImplicitName = false)
       else:
@@ -654,25 +791,65 @@ package isonim_render_serve:
           actionId = "isonim_render_serve.test_execute." & stem,
           after = after,
           requiredBinaries = shimRuntime,
+          extraInputs = spec.runtimeInputs,
           registerImplicitName = false)
+
+    # Every suite at the release point, and every suite of the
+    # ``Justfile``'s ``tests`` list at the debug point as well (see the
+    # header, "This graph is what ``just build`` and ``just test`` run").
+    # A ``justfileMatrixSuites`` entry that names no suite here fails the
+    # recipe: silently dropping it would drop that suite's debug run.
+    for source in justfileMatrixSuites:
+      var known = false
+      for spec in renderServeTestSpecs:
+        if spec.source == source:
+          known = true
+      doAssert known, "justfileMatrixSuites names " & source &
+        ", which is not in renderServeTestSpecs"
+    var testPoints: seq[tuple[spec: RenderServeTestSpec, profile: string]] = @[]
+    for spec in renderServeTestSpecs:
+      testPoints.add((spec, "release"))
+    for spec in renderServeTestSpecs:
+      if spec.source in justfileMatrixSuites:
+        var debugSpec = spec
+        debugSpec.binary = spec.binary & "_debug"
+        testPoints.add((debugSpec, "debug"))
 
     # Every BUILD edge first, then the execute edges that are not budget
     # tests, then the budget tests, which depend on all of the above (see
     # the header, "Budget tests run last").
     var testEdges: seq[BuildNimUnittestBuildEdge] = @[]
-    for spec in renderServeTestSpecs:
-      let edge = emitTestBuild(spec)
+    for point in testPoints:
+      let edge = emitTestBuild(point.spec, point.profile)
       testBuildActions.add(edge.action)
       testEdges.add(edge)
-    for i, spec in renderServeTestSpecs:
-      if not spec.measuresWallClock:
+    for i, point in testPoints:
+      if not point.spec.measuresWallClock:
         testExecuteActions.add(
-          emitTestExecute(spec, testEdges[i], shimRuntimeAfter))
+          emitTestExecute(point.spec, testEdges[i], shimRuntimeAfter))
     let budgetAfter = shimRuntimeAfter & testBuildActions & testExecuteActions
-    for i, spec in renderServeTestSpecs:
-      if spec.measuresWallClock:
+    for i, point in testPoints:
+      if point.spec.measuresWallClock:
         testExecuteActions.add(
-          emitTestExecute(spec, testEdges[i], budgetAfter))
+          emitTestExecute(point.spec, testEdges[i], budgetAfter))
+
+    # The server binary ``just build`` has always produced, at the same
+    # path and with the same flags as the ``Justfile``'s
+    # ``nim c {{nim-flags}} {{src-paths}} --mm:orc -d:release --threads:on``
+    # (the style gate comes from ``config.nims``), with its own nimcache
+    # under ``build/``. The library closure reaches no sibling, so it needs
+    # no shim rpath.
+    let serverBinary = nim.c(
+      source = "src/isonim_render_serve.nim",
+      binary = "test-logs/isonim_render_serve",
+      defines = @["release"],
+      paths = @["src", "tests"],
+      mm = "orc",
+      threadsOn = true,
+      nimcache = "build/nimcache/isonim_render_serve",
+      extraInputs = @["src"],
+      actionId = "isonim_render_serve.server_build")
 
     discard collect("test", testExecuteActions)
     discard collect("test-builds", testBuildActions)
+    discard collect("server", @[serverBinary])

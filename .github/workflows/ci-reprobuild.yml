@@ -21,7 +21,22 @@ on:
     branches: [main, dev, stable]
 
 jobs:
+  # Linux arm64 jobs run on GitHub's own ARM runners. The called workflow
+  # makes the choice, with our runners as the fallback.
+  choose-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
   reprobuild:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
     name: ${{ matrix.os }}-${{ matrix.arch }} — repro build/test
     strategy:
       fail-fast: false
@@ -32,45 +47,56 @@ jobs:
             runner: [self-hosted, linux, x64]
           - os: linux
             arch: arm64
-            runner: [self-hosted, linux, arm64]
+            # no `runner`: choose-linux-arm64 names it
           - os: macos
             arch: arm64
             runner: [self-hosted, macos, arm64]
           - os: windows
             arch: x64
             runner: [self-hosted, windows, x64]
-          - os: windows
-            arch: arm64
-            runner: [self-hosted, windows, arm64]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # Mint a GitHub App installation token via the CI Token Provider
-      # app so the reprobuild flake/sibling steps can clone private
-      # metacraft-labs repos (codetracer-native-recorder, runquota,
-      # repo-workspaces, etc.).  GitHub free plan restricts org-level
-      # secrets with visibility ALL from being readable in private repos,
-      # so we mint per-run tokens from the app secrets stored at repo
-      # level (CI_TOKEN_PROVIDER_APP_ID + CI_TOKEN_PROVIDER_PRIVATE_KEY).
-      # Minted before the sibling clones so the workspace-lock manifest
-      # checkout (private metacraft-manifests) can authenticate.
-      - name: Mint installation token for cross-repo sibling clones
-        id: ci_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
+      - name: Start the macOS job with its own empty Nix cache
+        # The macOS job starts with its own empty Nix cache. Nix keeps its
+        # fetcher and tarball caches in NIX_CACHE_HOME when that is set, and
+        # in $XDG_CACHE_HOME/nix otherwise
+        # (https://nix.dev/manual/nix/latest/command-ref/env-common.html).
+        # The folder below is new in every job, because the runner empties
+        # RUNNER_TEMP when a job starts, and the variable reaches every later
+        # step, the dev-env setup included. It is NIX_CACHE_HOME and not
+        # XDG_CACHE_HOME because repro and the setup keep their own caches
+        # under XDG_CACHE_HOME; emptying those would rebuild the build engine
+        # in every run.
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/nix-cache"
+          echo "NIX_CACHE_HOME=$RUNNER_TEMP/nix-cache" >> "$GITHUB_ENV"
 
       - name: Setup dev env (reprobuild flavor)
+        # Without a limit a stuck setup holds its runner for the job's full six
+        # hours. The slowest setup that succeeded took about two hours, because
+        # it had to compile the build engine first.
+        timeout-minutes: 180
         # setup-dev-env clones the siblings listed in .github/sibling-repos
         # (codetracer-trace-format, codetracer-trace-format-nim) at the
         # workspace-lock-pinned revisions before materialising the env.
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
           env-flavor: reprobuild
-          gh-token: ${{ steps.ci_token.outputs.token }}
+
+      - name: Provision the declared tools from archives (Windows)
+        # The recipes default to `path` provisioning, which only looks tools up
+        # on PATH. Elsewhere the flake dev shell puts them there. Windows has no
+        # such shell, so `just` (declared by this recipe and by both siblings')
+        # was missing: "Requested command not found: just". In `tarball` mode
+        # `repro` downloads each declared tool instead. The variable reaches
+        # every later step, `repro exec` in the siblings included.
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "REPRO_TOOL_PROVISIONING=tarball" >> "$GITHUB_ENV"
 
       - name: Build the renderer shims with their owners' recipes
         # The tests load the GPUI and Freya renderer shims, Rust cdylibs owned
@@ -89,29 +115,27 @@ jobs:
         # workspace: each sibling's repro.lock pins `isonim` at another revision
         # than this repository's lock does ("cross-repo producer ... source
         # revision mismatch").
+        #
+        # `shell: bash` so that a failed first build fails the step on Windows
+        # too: the default there, PowerShell, goes on to the next line.
+        shell: bash
         run: |
           (cd ../isonim-gpui && repro exec . -- just rust-build)
           (cd ../isonim-freya && repro exec . -- just rust-build)
 
       - name: repro build
-        # Builds the conventional `build` collection declared in
-        # `repro.nim`. Verifies the primary shipping artefact (the
-        # recorder binary or extension) materialises through the
-        # reprobuild engine identically to `just build`.
+        # Builds everything in `repro.nim` except the `test` collection's
+        # execute edges: the server, and every suite at the release point
+        # and every suite of the Justfile's `tests` list at the debug point
+        # too. `just build` is this same command.
         run: dev-exec repro build
 
       - name: repro test
-        # Materialises the `test` collection.
+        # Runs the `test` collection: every suite at the release point, and
+        # the Justfile's `tests` list at the debug point as well. `just test`
+        # is this same command, so there is no separate `just build` /
+        # `just test` step: it would repeat this work.
         run: dev-exec repro test
-
-      - name: just build (cross-check)
-        # Re-runs the legacy `just build` path inside the same env so
-        # we catch silent divergences between `repro build` outputs
-        # and what the dev shell + Justfile produce today.
-        run: dev-exec just build
-
-      - name: just test (cross-check)
-        run: dev-exec just test
 
       # Diagnostics on failure. Three things below are load-bearing:
       #
@@ -144,7 +168,7 @@ jobs:
       # artifacts are the only way to find out why any of it actually fails.
       - name: Upload logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: reprobuild-logs-${{ matrix.os }}-${{ matrix.arch }}
           path: |

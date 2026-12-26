@@ -47,16 +47,26 @@ D/M/P shape.
 ## Commands
 
 ```sh
-just build           # compile the bridge + every test as a smoke check
-just test            # run the integration suite
-just lint            # nim check + nixfmt --check
+just build           # repro build: the server + every suite (release + debug)
+just test            # repro test: every suite, release and debug
+just test-matrix     # the same release + debug matrix, run directly with nim
+just lint            # nim check + nixfmt --check + markdownlint
 just format          # nimpretty + nixfmt
 ```
 
-`just test` loads the GPUI and Freya renderer shims, which their own
+`just build` and `just test` run the Reprobuild graph in `repro.nim`, which
+takes a RunQuota lease for each action. The recipes that still call `nim`
+directly (`_matrix` and the `test-*` matrix recipes, `test-unit`,
+`test-integration`, `lint-nim`) put the `{{rq}}` prefix from `runquota.just`
+in front of each heavy command; it is empty where RunQuota is not installed.
+`just test-runquota-bridge` checks that every one of them really takes a
+lease.
+
+The tests load the GPUI and Freya renderer shims, which their own
 repositories build. Run `just rust-build` in `../isonim-gpui` and in
 `../isonim-freya` (each in its own dev shell) first; the Justfile's `_matrix`
-recipe explains how the tests then find each shim.
+recipe explains how the direct recipes then find each shim, and the header
+of `repro.nim` how the graph does.
 
 ## Project structure
 
@@ -77,6 +87,10 @@ tests/
   test_bridge_stub_frame_source.nim      # stub gradient delivers frames
   test_bridge_input_roundtrip.nim        # client I -> server InputSink
   test_protocol_violation_close.nim      # WS code 1002 on violation
+  test_serve_binds_loopback_by_default.nim   # loopback default, refusal,
+                                             # authCheck, CLI
+  test_webp_ffi_absent_library.nim       # no libwebp: starts, falls back
+  test_webp_ffi_absent_library.nims      # its config: libwebp path absent
 static/
   index.html                             # canvas client + input forwarding
 .github/workflows/ci.yml                 # lint + test
@@ -105,5 +119,16 @@ nim c -d:release -o:isonim-render-serve src/isonim_render_serve.nim
 # 2. Start the bridge with the stub gradient frame source.
 ./isonim-render-serve --port 8765 --static static
 
-# 3. Open http://localhost:8765/ in a browser.
+# 3. Open http://127.0.0.1:8765/ in a browser.
 ```
+
+The bridge listens on loopback (`127.0.0.1`) by default. `--address <ip>`
+names another interface, but listening on a non-loopback address requires
+an authentication check, which only a program embedding the bridge can
+configure: `BridgeConfig.authCheck`, a `proc (req: Request): bool` called
+for every HTTP request, the WebSocket upgrade included, before anything
+else handles it (`false` answers `403 Forbidden`, and no `hello` or frames
+are sent). The library ships no check of its own. The CLI therefore
+refuses any non-loopback `--address` and exits non-zero. `--port 0` asks
+the kernel for an ephemeral port; the "listening on" line reports the
+address and port that were actually bound.

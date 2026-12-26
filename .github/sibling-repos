@@ -42,24 +42,24 @@
 # both together: `repro lock update <repo> --to=<sha>`, then edit the line here.
 
 # Core: `isonim/...` plus the transitive deps isonim re-exports.
-isonim=a434f3346780f693b776351b8154ac685801ebbb  # = repro.lock
-nim-everywhere=2a41b67a6c0d41cbb55359c702f300eb2696682f  # = repro.lock
+isonim=32dafc402d8105b3dc25238090ed8a282197c264  # = repro.lock
+nim-everywhere=a9cd458b25080c50047346d6f974e22ab442c17a  # = repro.lock
 nim-stew=83eb1157963b7f49351dbdd858355fa990bbe23c  # nim-stew@master tip
 nim-faststreams=ce27581a3e881f782f482cb66dc5b07a02bd615e  # nim-faststreams@stable tip
 
 # Renderer adapters (RS-M2/M4/M5/M6). Each adapter module imports
 # `isonim_<backend>/renderer`; the Linux scaffolds compile without the native
 # shim, which is why these are compile-time paths and not run-time deps.
-isonim-gpui=7e34756b9ba1fb4a714a2c4130beeb371ac7f935  # = repro.lock
-isonim-freya=09ef57f527a121bf9f3dcf1ef6138d99009ecf14  # = repro.lock
-isonim-cocoa=d5733fad04f04df05e726cdc262dcd267f088a09  # = repro.lock
+isonim-gpui=2b7deaeb6de1b14f46eea9888d7da1bdb5753826  # = repro.lock
+isonim-freya=a0eb2e778251077f6cd375c64b182b3733f001a2  # = repro.lock
+isonim-cocoa=8e741d39febeff6f974531eb4c6252e7c168830f  # = repro.lock
 # `isonim_android/renderer` lives under isonim-android/nim-lib/src, and the
 # broader package under isonim-android/src; config.nims adds both, one clone.
 isonim-android=6e9c4502bf16dd07ff99119e032380972a9506ff  # isonim-android@dev tip
 
 # RS-M2 streaming integration tests instantiate the canonical task_app demo
 # from isonim-examples and reach isonim-tui's TerminalRenderer transitively.
-isonim-examples=bacac9ef64081b030f71d8e38df2c05f73a33952  # isonim-examples@dev tip
+isonim-examples=be0f825ae0f4d4042841ceca4c9e485d7cd3569e  # isonim-examples@agents
 isonim-tui=3104848eac0a2079968463342aed99d43566c5f1  # isonim-tui@dev tip
 nim-termctl=6a440c80d21e8b085200ee1c7c8f32b09945bec5  # nim-termctl@dev tip
 nim-pty=a44c4d0efb1d19fcd4e7ff369e8e7d27af9c84ab  # nim-pty@dev tip
