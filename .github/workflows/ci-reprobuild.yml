@@ -58,6 +58,23 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Start the macOS job with its own empty Nix cache
+        # The macOS job starts with its own empty Nix cache. Nix keeps its
+        # fetcher and tarball caches in NIX_CACHE_HOME when that is set, and
+        # in $XDG_CACHE_HOME/nix otherwise
+        # (https://nix.dev/manual/nix/latest/command-ref/env-common.html).
+        # The folder below is new in every job, because the runner empties
+        # RUNNER_TEMP when a job starts, and the variable reaches every later
+        # step, the dev-env setup included. It is NIX_CACHE_HOME and not
+        # XDG_CACHE_HOME because repro and the setup keep their own caches
+        # under XDG_CACHE_HOME; emptying those would rebuild the build engine
+        # in every run.
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/nix-cache"
+          echo "NIX_CACHE_HOME=$RUNNER_TEMP/nix-cache" >> "$GITHUB_ENV"
+
       - name: Setup dev env (reprobuild flavor)
         # Without a limit a stuck setup holds its runner for the job's full six
         # hours. The slowest setup that succeeded took about two hours, because
