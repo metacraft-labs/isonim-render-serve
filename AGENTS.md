@@ -80,7 +80,7 @@ src/
   isonim_render_serve/ws_frame.nim       # RFC 6455 frame codec (vendored)
   isonim_render_serve/packet.nim         # F/M/I packet codec
   isonim_render_serve/stub_frame_source.nim  # animated gradient source
-  isonim_render_serve/bridge.nim         # hello/F/M/I loop on isonim-tui-serve's server
+  isonim_render_serve/bridge.nim         # hello/F/M/I loop on the shared server
   isonim_render_serve/event_dispatch.nim # InputEvent + I JSON decode
 tests/
   test_packet_codec_roundtrip.nim        # F/M/I codec round-trip
