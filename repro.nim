@@ -497,6 +497,11 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
   RenderServeTestSpec(source: "tests/test_serve_requires_launch_token.nim",
     binary: "build/test-bin/test_serve_requires_launch_token",
     pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
+  # The CLI refuses option values that cannot be used, and still accepts
+  # the ones that already worked (serial: real ports; builds the CLI).
+  RenderServeTestSpec(source: "tests/test_serve_option_values.nim",
+    binary: "build/test-bin/test_serve_option_values",
+    pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
   RenderServeTestSpec(source: "tests/test_v_packet_emission.nim",
     binary: "build/test-bin/test_v_packet_emission", pool: serialPoolName),
   RenderServeTestSpec(source: "tests/test_bridge_hello_static_frame_source.nim",
@@ -616,6 +621,7 @@ const justfileMatrixSuites = [
   "tests/test_serve_binds_loopback_by_default.nim",
   "tests/test_listen_failure_frees_socket.nim",
   "tests/test_serve_requires_launch_token.nim",
+  "tests/test_serve_option_values.nim",
   "tests/test_gpui_adapter_renderframe.nim",
   "tests/test_gpui_adapter_streams_task_app.nim",
   "tests/test_gpui_input_routes_to_fireevent.nim",
