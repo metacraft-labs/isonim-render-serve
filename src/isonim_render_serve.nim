@@ -116,27 +116,53 @@ unless --no-print-url is given. Otherwise the token is written only to the
     var tokenFile = ""
     var wantTokenFile = false
     var printUrl = true
+    proc quitOption(option, detail: string) =
+      quit("isonim-render-serve: " & option & ": " & detail, 1)
+
+    proc takeValue(i: var int; option: string): string =
+      if i >= paramCount():
+        quitOption(option, "missing value")
+      inc i
+      paramStr(i)
+
+    proc parseWhole(option, raw: string): int =
+      try:
+        parseInt(raw)
+      except ValueError:
+        quitOption(option, "not a whole number: " & raw)
+        0
+
+    proc parsePort(raw: string): int =
+      result = parseWhole("--port", raw)
+      if result < 0 or result > 65535:
+        quitOption("--port", "must be from 0 to 65535: " & raw)
+
+    proc parsePositive(option, raw: string): int =
+      result = parseWhole(option, raw)
+      if result < 1:
+        quitOption(option, "must be from 1 up: " & raw)
+
     var i = 1
     while i <= paramCount():
       let arg = paramStr(i)
       case arg
       of "--port":
-        inc i; port = parseInt(paramStr(i))
+        port = parsePort(takeValue(i, "--port"))
       of "--address":
-        inc i; address = paramStr(i)
+        address = takeValue(i, "--address")
       of "--help", "-h":
         stdout.write(Usage)
         quit(0)
       of "--static":
-        inc i; staticDir = paramStr(i)
+        staticDir = takeValue(i, "--static")
       of "--width":
-        inc i; width = parseInt(paramStr(i))
+        width = parsePositive("--width", takeValue(i, "--width"))
       of "--height":
-        inc i; height = parseInt(paramStr(i))
+        height = parsePositive("--height", takeValue(i, "--height"))
       of "--fps":
-        inc i; fps = parseInt(paramStr(i))
+        fps = parsePositive("--fps", takeValue(i, "--fps"))
       of "--backend":
-        inc i; backend = paramStr(i)
+        backend = takeValue(i, "--backend")
       of "--token-file":
         wantTokenFile = true
         if i < paramCount() and not paramStr(i + 1).startsWith("--"):

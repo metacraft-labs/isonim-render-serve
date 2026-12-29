@@ -96,6 +96,7 @@ tests/
   test_listen_failure_frees_socket.nim   # a failed bind closes its socket
   test_serve_requires_launch_token.nim   # launch token, Origin, bounded
                                          # request reader, CLI --token-file
+  test_serve_option_values.nim           # CLI refuses unusable option values
   test_webp_ffi_absent_library.nim       # no libwebp: starts, falls back
   test_webp_ffi_absent_library.nims      # its config: libwebp path absent
 static/
