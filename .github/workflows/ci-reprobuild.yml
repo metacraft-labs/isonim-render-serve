@@ -99,6 +99,9 @@ jobs:
         # workspace-lock-pinned revisions before materialising the env.
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
+          # Refuse a sibling-repos entry that overrides a revision repro.lock pins:
+          # the two lists must agree, or the build is not the locked one.
+          on-lock-override: error
           env-flavor: reprobuild
 
       - name: Provision the declared tools from archives (Windows)
