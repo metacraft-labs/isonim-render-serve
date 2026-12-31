@@ -32,23 +32,9 @@ jobs:
       preferred: ubuntu-24.04-arm
       fallback: '["self-hosted","linux","arm64"]'
 
-  # macOS jobs run on GitHub's own Macs: this is a public repository, so the
-  # called workflow always names the hosted runner, and the jobs need no disk
-  # space on our own Macs. Our own [self-hosted, macos, arm64] stays the
-  # fallback, which only a private repository could take. No secret and
-  # no token: every repository the jobs read is public.
-  choose-macos:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    permissions:
-      contents: read
-    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
-    with:
-      preferred: macos-26
-      fallback: '["self-hosted","macos","arm64"]'
-
   reprobuild:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    needs: [choose-linux-arm64, choose-macos]
+    needs: choose-linux-arm64
     permissions:
       contents: read
     name: ${{ matrix.os }}-${{ matrix.arch }} — repro build/test
@@ -64,11 +50,13 @@ jobs:
             # no `runner`: choose-linux-arm64 names it
           - os: macos
             arch: arm64
+            # Our own Mac: on GitHub's hosted Mac the pinned Reprobuild refuses an
+            # Xcode system-service lookup during the dev-env provider compile.
             runner: [self-hosted, macos, arm64]
           - os: windows
             arch: x64
             runner: [self-hosted, windows, x64]
-    runs-on: ${{ matrix.os == 'macos' && fromJSON(needs.choose-macos.outputs.runs_on) || matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
