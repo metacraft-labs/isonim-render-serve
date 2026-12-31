@@ -3,8 +3,8 @@
 ## Re-exports the four building blocks:
 ##
 ##   * `packet`            — F/M/I wire codec (RS-M0 byte layout).
-##   * `ws_frame`          — RFC 6455 frame codec (vendored from
-##                           isonim-tui-serve).
+##   * `ws_frame`          — RFC 6455 frame codec (isonim-tui-serve's
+##                           `wsframe`, plus the bridge's Close payload).
 ##   * `event_dispatch`    — `InputEvent` variant + I JSON decode +
 ##                           `BufferedInputSink` reference impl.
 ##   * `stub_frame_source` — animated gradient `FrameSource`.
@@ -62,7 +62,9 @@ when not defined(js):
   export bridge
 
 when isMainModule:
-  import std/[asyncdispatch, nativesockets, os, strutils]
+  import std/[asyncdispatch, nativesockets, os, posix, strutils]
+  from isonim_tui_serve import defaultLaunchTokenFile, publishLaunchToken,
+    removeLaunchTokenFile, TokenFileError
   const Usage = """
 Usage: isonim_render_serve [options]
 
@@ -77,7 +79,23 @@ Usage: isonim_render_serve [options]
   --height <px>      frame height (default 256)
   --fps <n>          frames per second (default 5)
   --backend <name>   backend identifier announced in hello (default stub)
+  --token-file [path]
+                     write this launch's token to <path>, mode 0600, and
+                     remove it when the bridge ends (SIGINT, SIGTERM,
+                     SIGHUP, SIGQUIT or an error). An existing path is
+                     refused, unless it is a token file left by a bridge
+                     that no longer runs; a symlink is always refused.
+                     Without a path:
+                     $XDG_RUNTIME_DIR/isonim-render-serve-<pid>.token.
+  --no-print-url     do not print the page URL (it carries the token) even
+                     when standard output is a terminal
   --help             show this help
+
+Every WebSocket client must present the bridge's launch token
+(isonim-tui-serve's handshake). When standard output is a terminal, the page
+URL with the token in its fragment is printed for a local human to open,
+unless --no-print-url is given. Otherwise the token is written only to the
+--token-file.
 """
   proc main() =
     ## RS-M7: the stub CLI now accepts `--backend <name>` so the
@@ -95,30 +113,71 @@ Usage: isonim_render_serve [options]
     var height = 256
     var fps = 5
     var backend = "stub"
+    var tokenFile = ""
+    var wantTokenFile = false
+    var printUrl = true
+    proc quitOption(option, detail: string) =
+      quit("isonim-render-serve: " & option & ": " & detail, 1)
+
+    proc takeValue(i: var int; option: string): string =
+      if i >= paramCount():
+        quitOption(option, "missing value")
+      inc i
+      paramStr(i)
+
+    proc parseWhole(option, raw: string): int =
+      try:
+        parseInt(raw)
+      except ValueError:
+        quitOption(option, "not a whole number: " & raw)
+        0
+
+    proc parsePort(raw: string): int =
+      result = parseWhole("--port", raw)
+      if result < 0 or result > 65535:
+        quitOption("--port", "must be from 0 to 65535: " & raw)
+
+    proc parsePositive(option, raw: string): int =
+      result = parseWhole(option, raw)
+      if result < 1:
+        quitOption(option, "must be from 1 up: " & raw)
+
     var i = 1
     while i <= paramCount():
       let arg = paramStr(i)
       case arg
       of "--port":
-        inc i; port = parseInt(paramStr(i))
+        port = parsePort(takeValue(i, "--port"))
       of "--address":
-        inc i; address = paramStr(i)
+        address = takeValue(i, "--address")
       of "--help", "-h":
         stdout.write(Usage)
         quit(0)
       of "--static":
-        inc i; staticDir = paramStr(i)
+        staticDir = takeValue(i, "--static")
       of "--width":
-        inc i; width = parseInt(paramStr(i))
+        width = parsePositive("--width", takeValue(i, "--width"))
       of "--height":
-        inc i; height = parseInt(paramStr(i))
+        height = parsePositive("--height", takeValue(i, "--height"))
       of "--fps":
-        inc i; fps = parseInt(paramStr(i))
+        fps = parsePositive("--fps", takeValue(i, "--fps"))
       of "--backend":
-        inc i; backend = paramStr(i)
+        backend = takeValue(i, "--backend")
+      of "--token-file":
+        wantTokenFile = true
+        if i < paramCount() and not paramStr(i + 1).startsWith("--"):
+          inc i
+          tokenFile = paramStr(i)
+      of "--no-print-url":
+        printUrl = false
       else:
         quit("unknown arg: " & arg, 1)
       inc i
+    if wantTokenFile and tokenFile.len == 0:
+      try:
+        tokenFile = defaultLaunchTokenFile("isonim-render-serve")
+      except TokenFileError as e:
+        quit("isonim-render-serve: --token-file: " & e.msg, 1)
     let sink = newBufferedInputSink()
     let source = newStubFrameSource(width, height)
     let cfg = BridgeConfig(
@@ -140,11 +199,28 @@ Usage: isonim_render_serve [options]
       # non-loopback `--address` always ends here.
       quit("isonim-render-serve: " & e.msg &
            "; the command line cannot configure one", 1)
+    # The token file exists before the listening line is printed, so a
+    # supervisor that waits for the line can read it at once.
+    if tokenFile.len > 0:
+      try:
+        # A command-line program: the library's process-wide signal
+        # handlers remove the file when the bridge is stopped.
+        publishLaunchToken(tokenFile, s.launchToken(), onSignals = true)
+      except TokenFileError as e:
+        quit("isonim-render-serve: " & e.msg, 1)
     let bound = s.boundAddress()
     let host = if ':' in bound: "[" & bound & "]" else: bound
     echo "isonim-render-serve listening on http://", host, ":",
          int(s.boundPort()),
          " (", backend, " ", width, "x", height, " @ ", fps, " fps)"
+    if tokenFile.len > 0:
+      echo "isonim-render-serve launch token in ", tokenFile
+    # The URL with the token goes to a terminal only, for a local human.
+    if printUrl and isatty(STDOUT_FILENO) == 1:
+      echo "isonim-render-serve open ", s.pageUrl()
     flushFile(stdout)
-    waitFor s.acceptLoop()
+    try:
+      waitFor s.acceptLoop()
+    finally:
+      removeLaunchTokenFile()
   main()

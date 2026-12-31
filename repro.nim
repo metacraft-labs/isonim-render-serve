@@ -17,8 +17,10 @@
 ## event_dispatch / diff_region / element_tree_* / story_dispatch /
 ## launcher_sinks / bridge) plus the ``h264_videotoolbox_encoder``
 ## adapter — and that encoder's ``isonim_cocoa`` import is
-## ``when defined(macosx)``-gated (a Linux stub), so NO workspace sibling
-## is reached from the library closure on this Linux host. The nimble
+## ``when defined(macosx)``-gated (a Linux stub) — and ``isonim_tui_serve``,
+## whose server ``bridge.nim`` uses for its HTTP side. isonim-tui-serve is
+## itself a leaf (no workspace siblings), so the library closure reaches
+## that one sibling only. The nimble
 ## file only ``requires "nim >= 2.0.0"``. This makes the ``library
 ## isonim_render_serve`` edge the bootstrap ANCHOR that isonim's ``src``
 ## can depend on before the rest of the mutually-recursive isonim
@@ -467,6 +469,10 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
     binary: "build/test-bin/test_input_keyboard_roundtrip", pool: serialPoolName),
   RenderServeTestSpec(source: "tests/test_protocol_violation_close.nim",
     binary: "build/test-bin/test_protocol_violation_close", pool: serialPoolName),
+  # The frame bounds of isonim-tui-serve's codec, which the bridge reads
+  # with (serial: real ports).
+  RenderServeTestSpec(source: "tests/test_bridge_frame_bounds.nim",
+    binary: "build/test-bin/test_bridge_frame_bounds", pool: serialPoolName),
   # A frame source with no frame for a tick: the real bridge on a real
   # socket must skip the tick and keep streaming.
   RenderServeTestSpec(source: "tests/test_bridge_frame_not_ready.nim",
@@ -478,6 +484,23 @@ const renderServeTestSpecs: seq[RenderServeTestSpec] = @[
   # are run-time inputs and ``nim`` a run-time tool).
   RenderServeTestSpec(source: "tests/test_serve_binds_loopback_by_default.nim",
     binary: "build/test-bin/test_serve_binds_loopback_by_default",
+    pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
+  # A failed bind must close the socket ``asynchttpserver.listen`` stored
+  # before ``bindAddr``. Counts ``/proc/self/fd`` around several refused
+  # listens and one ``close`` (serial: it holds a real port).
+  RenderServeTestSpec(source: "tests/test_listen_failure_frees_socket.nim",
+    binary: "build/test-bin/test_listen_failure_frees_socket",
+    pool: serialPoolName),
+  # The launch token, the Origin check and the bounded request reader of
+  # isonim-tui-serve's server, which the bridge uses; also builds and runs
+  # the CLI (``--token-file``), like the loopback suite (serial: real ports).
+  RenderServeTestSpec(source: "tests/test_serve_requires_launch_token.nim",
+    binary: "build/test-bin/test_serve_requires_launch_token",
+    pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
+  # The CLI refuses option values that cannot be used, and still accepts
+  # the ones that already worked (serial: real ports; builds the CLI).
+  RenderServeTestSpec(source: "tests/test_serve_option_values.nim",
+    binary: "build/test-bin/test_serve_option_values",
     pool: serialPoolName, runtimeInputs: @["src", "config.nims"]),
   RenderServeTestSpec(source: "tests/test_v_packet_emission.nim",
     binary: "build/test-bin/test_v_packet_emission", pool: serialPoolName),
@@ -594,7 +617,11 @@ const justfileMatrixSuites = [
   "tests/test_bridge_stub_frame_source.nim",
   "tests/test_bridge_input_roundtrip.nim",
   "tests/test_protocol_violation_close.nim",
+  "tests/test_bridge_frame_bounds.nim",
   "tests/test_serve_binds_loopback_by_default.nim",
+  "tests/test_listen_failure_frees_socket.nim",
+  "tests/test_serve_requires_launch_token.nim",
+  "tests/test_serve_option_values.nim",
   "tests/test_gpui_adapter_renderframe.nim",
   "tests/test_gpui_adapter_streams_task_app.nim",
   "tests/test_gpui_input_routes_to_fireevent.nim",
@@ -676,6 +703,7 @@ package isonim_render_serve:
     # ``isonim_cocoa/renderer`` / ``isonim/core/signals``. ``isonim``
     # re-exports ``nim_everywhere/platform`` so nim-everywhere is a direct
     # compile input too.
+    "isonim-tui-serve"  # library isonim_tui_serve (the bridge's HTTP side)
     "isonim"          # library isonim
     "isonim-gpui"     # library isonim_gpui
     "isonim-freya"    # library isonim_freya

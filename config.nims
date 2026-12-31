@@ -5,9 +5,9 @@
 ## `isonim-examples/task_app/` demo modules without nimble installs.
 ## Mirrors the pattern from `isonim-examples/config.nims`.
 ##
-## The bridge proper (RS-M1) is self-contained — only the new
-## `adapters/gpui_adapter.nim` and the RS-M2 integration tests need
-## the cross-repo paths below.
+## The bridge proper needs isonim-tui-serve, whose server it uses for
+## the HTTP side; the `adapters/` and the integration tests need the
+## other cross-repo paths below.
 
 switch("path", "$config")
 # EPP-M10: the budget test (and any future bare ``nim c -r`` invocation
@@ -19,6 +19,8 @@ switch("path", "$config")
 switch("path", "$config/src")
 switch("path", "$config/tests")
 switch("path", "$config/../isonim/src")
+# The bridge's HTTP side is isonim-tui-serve's server (`bridge.nim`).
+switch("path", "$config/../isonim-tui-serve/src")
 switch("path", "$config/../nim-everywhere/src")
 switch("path", "$config/../nim-stew")
 switch("path", "$config/../nim-faststreams")
