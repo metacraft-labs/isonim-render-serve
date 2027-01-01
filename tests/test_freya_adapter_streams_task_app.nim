@@ -5,6 +5,16 @@
 ##   * Each frame has the correct dimensions + payload length.
 ##   * Frame bytes change across the stream when the VM mutates.
 ##
+## The comparison needs a frame whose render STARTED after the first
+## mutation. The bridge renders on its own cadence on the same async loop
+## as the client, so under load it can render the next frames before the
+## client's mutation runs, and all five frames then show the unmutated
+## VM. The test therefore counts render starts through a wrapper around
+## the frame source, and reads frames until it has at least five and one
+## of them was rendered after the mutation (at most `maxStreamFrames`; if
+## the stream ends first, the test says so). The comparison itself is
+## unchanged.
+##
 ## Real stack:
 ##   * `BridgeConfig` with a `FreyaFrameSource` wrapping the canonical
 ##     EX-M4 Freya task_app demo (`isonim_examples/task_app/main_freya`).
@@ -22,6 +32,30 @@ import task_app/main_freya as freya_app
 import isonim_render_serve
 import isonim_render_serve/adapters/freya_adapter
 import ./ws_test_client
+
+const maxStreamFrames = 20
+  ## The bridge stops after this many frames: the read loop below ends
+  ## there even when no frame was rendered after the mutation.
+
+type RenderLog = ref object
+  ## Render starts seen by the counting wrapper. `startOf[k]` is the
+  ## ordinal of the render that produced the k-th frame the bridge sent.
+  started: int
+  startOf: seq[int]
+
+proc countingSource(inner: AnyFrameSource; log: RenderLog): AnyFrameSource =
+  ## Wraps `inner` so that every render start is counted in `log`. The
+  ## label closures are passed through unchanged.
+  proc render(): Frame {.closure, gcsafe.} =
+    inc log.started
+    let startedAs = log.started
+    result = inner.renderFrameImpl()
+    log.startOf.add startedAs
+  proc close() {.closure, gcsafe.} =
+    inner.closeImpl()
+  result = newAnyFrameSource(inner.width, inner.height, render, close)
+  result.frameSourceLabelImpl = inner.frameSourceLabelImpl
+  result.currentFrameSourceLabelImpl = inner.currentFrameSourceLabelImpl
 
 proc makeFreyaConfig(port: int; src: AnyFrameSource;
                      backend = "freya"; fps = 50;
@@ -52,12 +86,19 @@ suite "RS-M4: bridge streams Freya task_app frames":
                                             width = 320, height = 240)
 
       let port = pickPort()
-      # Slow the bridge way down (4 fps == 250ms per frame) so the
-      # test's mutations land cleanly between frames. With a 20ms
-      # frame interval the receive loop may collect several frames
-      # before the test's mutation thread gets scheduled.
-      let cfg = makeFreyaConfig(port, frameSource.toAny(),
-                                fps = 4, maxFrames = 5)
+      # Slow the bridge way down (4 fps == 250ms per frame) so that a
+      # frame rendered after each mutation usually comes within the
+      # first five. The bridge and the client share one async loop, so
+      # nothing guarantees it: the render count below is what makes the
+      # test wait for such a frame.
+      let renders = RenderLog()
+      let cfg = makeFreyaConfig(port,
+                                countingSource(frameSource.toAny(), renders),
+                                fps = 4, maxFrames = maxStreamFrames)
+      # Render count when the first mutation ran, and whether a frame
+      # rendered after it has reached the client.
+      var mutatedAfter = -1
+      var sawPostMutationFrame = false
       discard startServer(cfg)
 
       proc flow(): Future[seq[Frame]] {.async.} =
@@ -65,7 +106,7 @@ suite "RS-M4: bridge streams Freya task_app frames":
         let state = clientStateFor(sock)
         var frames: seq[Frame] = @[]
         var sawHello = false
-        while frames.len < 5:
+        while frames.len < 5 or not sawPostMutationFrame:
           let msg = await recvOneMessage(sock, state)
           if not msg.complete: break
           if msg.opcode != wsOpBinary: continue
@@ -77,9 +118,13 @@ suite "RS-M4: bridge streams Freya task_app frames":
           if kind == pkFrame:
             doAssert sawHello, "F packet arrived before hello"
             frames.add decodeFrame(raw)
+            if mutatedAfter >= 0 and frames.len <= renders.startOf.len and
+                renders.startOf[frames.len - 1] > mutatedAfter:
+              sawPostMutationFrame = true
             # After the first frame, mutate the VM. Subsequent
             # `renderFrame` calls will see the bigger tree.
             if frames.len == 1:
+              mutatedAfter = renders.started
               let s = freya_app.leavesFor(vm)
               vm.setInputText("alpha")
               fireEvent(s.addBtn, "click")
@@ -91,7 +136,11 @@ suite "RS-M4: bridge streams Freya task_app frames":
         return frames
 
       let frames = waitFor flow()
-      check frames.len == 5
+      if not sawPostMutationFrame:
+        checkpoint("no frame rendered after the first mutation reached " &
+                   "the client in " & $frames.len & " frames")
+      check sawPostMutationFrame
+      check frames.len >= 5
       # RS-M3: with diff streaming on, the first frame is always
       # full; later frames may arrive as diff F packets. Reconstruct
       # the latest full-frame pixel state by applying each diff in
