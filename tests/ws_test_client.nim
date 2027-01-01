@@ -6,9 +6,9 @@
 ## socket through the decoder `clientStateFor(sock)` returns. The two go
 ## together because of how the bridge opens a connection: it writes the
 ## `101 Switching Protocols` response and then, at once, the `hello` M
-## packet (`bridge.handleWebSocketUpgrade` → `bridgeOnce`). Both often
-## arrive in the same `recv` as the response headers, and on a loaded or
-## slow host they nearly always do. The bytes after the header terminator
+## packet (isonim-tui-serve's handshake, then the bridge's `bridgeOnce`).
+## Both often arrive in the same `recv` as the response headers, and on a
+## loaded or slow host they nearly always do. The bytes after the header terminator
 ## are therefore the start of the frame stream, not part of the response.
 ## `connectWs` keeps them and feeds them to the connection's decoder
 ## before the test reads anything else, so the `hello` packet (and any
@@ -20,6 +20,11 @@
 ## The opening handshake is RFC 6455 §4.1 (client requirements) and §4.2.2
 ## (the server's response):
 ## https://www.rfc-editor.org/rfc/rfc6455#section-4
+##
+## Every upgrade must present the bridge's launch token (isonim-tui-serve's
+## handshake, which the bridge uses). `startServer` records each server's
+## token under its port, and `connectWs` presents the token recorded for
+## the port it connects to, unless it is given one.
 
 import std/[asyncdispatch, asyncnet, base64, nativesockets, net,
             random, strutils, tables]
@@ -36,6 +41,59 @@ proc pickPort*(): int =
   s.close()
   int(p)
 
+proc portBindable(port: Port; address: string; domain: Domain): bool =
+  ## Whether a fresh socket can bind `address:port` right now. No
+  ## SO_REUSEADDR, so any socket holding the port on an overlapping
+  ## address makes it fail.
+  let s = newSocket(domain)
+  try:
+    s.bindAddr(port, address)
+    result = true
+  except OSError:
+    result = false
+  finally:
+    s.close()
+
+const PickPortFreeOnAttempts* = 64
+  ## How many ports `pickPortFreeOn` tries before it gives up. The kernel
+  ## already hands out a port free on both families, so the re-check below
+  ## rarely fails; the bound only turns a host with no such port into an
+  ## error instead of a loop.
+
+proc pickDualStackPort(): Port =
+  ## Bind a socket to port 0 on the IPv6 wildcard and read the port back.
+  ## On Linux and macOS the socket is dual-stack by default (IPV6_V6ONLY
+  ## off), so it conflicts with a holder of the port on either family, and
+  ## the kernel picks a port free on both. Where the default differs, the
+  ## caller's re-check of both families still decides.
+  let s = newSocket(Domain.AF_INET6)
+  try:
+    s.bindAddr(Port(0), "::")
+    result = s.getLocalAddr()[1]
+  finally:
+    s.close()
+
+proc pickPortFreeOn*(ipv6: bool;
+                     attempts = PickPortFreeOnAttempts): int =
+  ## `pickPort`, for a test that later asserts the port is still free on
+  ## every address family it checks. `pickPort` proves the port free on
+  ## the IPv4 wildcard only. IPv4 and IPv6 ports are separate namespaces,
+  ## so another process on the host can already hold that port on IPv6,
+  ## and a later "still free on `::`" check would then fail although the
+  ## code under test bound nothing. Retrying `pickPort` does not help: the
+  ## kernel can keep handing back the same port. With `ipv6`, the kernel
+  ## picks the port for a dual-stack socket instead, and the port is
+  ## returned only once binds on both the IPv4 (`0.0.0.0`) and the IPv6
+  ## (`::`) wildcard succeed. Raises `OSError` when `attempts` ports were
+  ## not enough.
+  for _ in 0 ..< attempts:
+    let p = if ipv6: pickDualStackPort() else: Port(pickPort())
+    if portBindable(p, "0.0.0.0", Domain.AF_INET) and
+        (not ipv6 or portBindable(p, "::", Domain.AF_INET6)):
+      return int(p)
+  raise newException(OSError, "pickPortFreeOn: no port free on both " &
+    "the IPv4 and the IPv6 wildcard after " & $attempts & " attempts")
+
 proc randMaskKey*(): array[4, byte] =
   for i in 0 ..< 4: result[i] = byte(rand(0 .. 255))
 
@@ -49,7 +107,7 @@ proc recvSome*(fd: AsyncFD; size: int): Future[string] {.async.} =
 const HeaderTerminator = "\r\n\r\n"
 
 proc handshake*(s: AsyncSocket; host: string;
-                port: int): Future[string] {.async.} =
+                port: int; protocols = ""): Future[string] {.async.} =
   ## Send the upgrade request on the connected socket `s`, wait for the
   ## complete response header and require `101`. Returns every byte the
   ## server sent after the header terminator: the beginning of the frame
@@ -62,6 +120,8 @@ proc handshake*(s: AsyncSocket; host: string;
             "Upgrade: websocket\r\n" &
             "Connection: Upgrade\r\n" &
             "Sec-WebSocket-Key: " & key & "\r\n" &
+            (if protocols.len > 0: "Sec-WebSocket-Protocol: " & protocols & "\r\n"
+             else: "") &
             "Sec-WebSocket-Version: 13\r\n\r\n"
   await s.send(req)
   let fd = AsyncFD(getFd(s))
@@ -100,13 +160,23 @@ proc newWsClientState(): WsClientState =
 # lifetime; `newWsClientState` is private to keep it that way.
 var perSocketState = initTable[int, WsClientState]()
 
-proc connectWs*(port: int): Future[AsyncSocket] {.async.} =
-  ## Connect to `127.0.0.1:port` and complete the opening handshake. The
-  ## connection's decoder (`clientStateFor`) starts out holding the frame
-  ## bytes that arrived together with the `101` response.
+var tokenByPort = initTable[int, string]()
+  ## The launch token of each server `startServer` started, by port.
+
+proc rememberToken*(server: Server) =
+  ## Record `server`'s launch token under its bound port, for `connectWs`.
+  tokenByPort[int(server.boundPort())] = server.launchToken()
+
+proc connectWs*(port: int; token = ""): Future[AsyncSocket] {.async.} =
+  ## Connect to `127.0.0.1:port` and complete the opening handshake,
+  ## presenting `token`, or the token `rememberToken` recorded for `port`.
+  ## The connection's decoder (`clientStateFor`) starts out holding the
+  ## frame bytes that arrived together with the `101` response.
+  let presented = if token.len > 0: token else: tokenByPort.getOrDefault(port)
   let sock = newAsyncSocket()
   await sock.connect("127.0.0.1", Port(port))
-  let early = await handshake(sock, "127.0.0.1", port)
+  let early = await handshake(sock, "127.0.0.1", port,
+                              launchTokenProtocolHeader(presented))
   let state = newWsClientState()
   state.dec.feed(early)
   # A fresh entry REPLACES whatever an earlier, closed socket with the
@@ -150,6 +220,7 @@ proc startServer*(cfg: BridgeConfig): Server =
   asyncCheck task()
   # Drive the dispatcher long enough for the listen socket to bind.
   for i in 0 .. 5: poll(50)
+  rememberToken(server)
   server
 
 proc makeStubConfig*(port: int; backend = "stub"; fps = 20;

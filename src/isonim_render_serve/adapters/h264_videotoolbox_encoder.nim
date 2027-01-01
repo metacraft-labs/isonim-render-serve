@@ -16,8 +16,12 @@
 ## still ``import`` the symbol and unconditionally see "unavailable".
 
 import std/os
-when not defined(js):
-  import std/dynlib
+when defined(withCodecWebP) and defined(withInProcessWebP) and
+    not defined(js):
+  # The libwebp binding loads libwebp at run time, on first probe, so
+  # importing it costs nothing at start-up and adds no import cycle (it
+  # imports only the standard library).
+  import ./webp_libwebp_ffi
 
 import ../packet_video
 
@@ -106,18 +110,12 @@ proc selectEncoderKind*(prefer: EncoderKind = ekH264): EncoderKind =
       # native-only.
       var hasBackend = false
       when defined(withInProcessWebP):
-        # Lazy probe — if the dynlib loads, the in-process path is
-        # live and ffmpeg presence is irrelevant. Mirrors the
-        # ``isLibwebpAvailable`` shape in ``webp_libwebp_ffi``;
-        # we can't import that module here without dragging the
-        # FFI into every encoder selector, so we re-probe via
-        # ``loadLib``.
-        let probeLib = dynlib.loadLib(
-          when defined(macosx): "libwebp.dylib"
-          elif defined(linux): "libwebp.so.7"
-          else: "libwebp")
-        if probeLib != nil:
-          dynlib.unloadLib(probeLib)
+        # If the binding's libwebp loads, the in-process path is live
+        # and ffmpeg presence is irrelevant. Asking the binding itself
+        # keeps this answer identical to the encoder facade's: the same
+        # candidates, in the same order (pkg-config path first, which
+        # is the only one that resolves on macOS under SIP).
+        if isLibwebpAvailable():
           hasBackend = true
       if not hasBackend:
         let env = getEnv("ISONIM_FFMPEG")

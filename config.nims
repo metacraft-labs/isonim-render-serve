@@ -5,9 +5,9 @@
 ## `isonim-examples/task_app/` demo modules without nimble installs.
 ## Mirrors the pattern from `isonim-examples/config.nims`.
 ##
-## The bridge proper (RS-M1) is self-contained — only the new
-## `adapters/gpui_adapter.nim` and the RS-M2 integration tests need
-## the cross-repo paths below.
+## The bridge proper needs isonim-tui-serve, whose server it uses for
+## the HTTP side; the `adapters/` and the integration tests need the
+## other cross-repo paths below.
 
 switch("path", "$config")
 # EPP-M10: the budget test (and any future bare ``nim c -r`` invocation
@@ -19,6 +19,8 @@ switch("path", "$config")
 switch("path", "$config/src")
 switch("path", "$config/tests")
 switch("path", "$config/../isonim/src")
+# The bridge's HTTP side is isonim-tui-serve's server (`bridge.nim`).
+switch("path", "$config/../isonim-tui-serve/src")
 switch("path", "$config/../nim-everywhere/src")
 switch("path", "$config/../nim-stew")
 switch("path", "$config/../nim-faststreams")
@@ -93,12 +95,15 @@ switch("define", "withCodecWebP")
 # binary built through this repo (test suite, the standalone bridge
 # CLI, the per-backend launchers in ``isonim-examples``) prefers the
 # direct API call over the ~133 ms ffmpeg subprocess spawn that the
-# FUH-M4 audit measured. The runtime probe in
-# ``adapters/webp_libwebp_ffi.isLibwebpAvailable`` falls back to the
-# subprocess path when ``libwebp.dylib`` / ``libwebp.so.7`` can't be
-# loaded (e.g. minimal CI host without libwebp), so toggling this
-# off is rarely needed; the escape hatch is
-# ``--define:withInProcessWebP=false``.
+# FUH-M4 audit measured. ``adapters/webp_libwebp_ffi`` loads libwebp
+# at run time, on first use, so a binary built with this define starts
+# on a host without libwebp; its probe ``isLibwebpAvailable`` then
+# returns false and the encoder facade falls back to the subprocess
+# path (e.g. minimal CI host without libwebp). Toggling this off is
+# therefore rarely needed; the escape hatch is
+# ``--define:withInProcessWebP=false``. Which library file is loaded,
+# and the ``-d:isonimLibwebpPath=<file>`` override, are described in
+# that module's header.
 switch("define", "withInProcessWebP")
 
 ## Worktree-local nimcache: every Nim compile inside this checkout keeps its
@@ -173,3 +178,14 @@ block worktreeLocalNimcache:
   if rel.len > 0:
     cacheDir.add("/" & rel)
   switch("nimcache", cacheDir & "/" & project & suffix)
+
+## The style gate: `--styleCheck:usages --styleCheck:error` on every compile in
+## this checkout.  The Justfile has always passed it on each `nim c` and
+## `nim check` (`nim-flags`); the Reprobuild graph's typed `nim c` calls have no
+## flag for it, so it lives here, where both paths read it.  An identifier used
+## with a spelling other than its declaration's (`foobar` for `fooBar`) is then
+## a compile error in `just build`, `just test` and `just lint` alike.
+## `--hints:off` (which the graph's test compiles pass) does not silence it:
+## the gate reports an error, not a hint.
+switch("styleCheck", "usages")
+switch("styleCheck", "error")

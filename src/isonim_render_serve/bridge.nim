@@ -1,4 +1,4 @@
-## Bridge — WebSocket server + hello/F/M/I loop. One process,
+## Bridge — the hello/F/M/I loop on isonim-tui-serve's server. One process,
 ## one frame source, many connections.
 ##
 ## Per RS-M0 the first server→client message on every fresh
@@ -16,7 +16,10 @@
 ##     client are a protocol violation (close 1002).
 ##
 ## RS-M0 error policy: any wire-protocol violation closes the
-## connection with WS status code 1002.
+## connection with WS status code 1002. The frame codec is isonim-tui-serve's
+## (`ws_frame`): a frame over `MaxWsFramePayload`, or one whose 64-bit length
+## has its top bit set, closes the connection with 1009; an undefined opcode
+## or a reserved bit, with 1002.
 ##
 ## RS-M2 (this milestone) broadened `BridgeConfig.frameSource` from
 ## the concrete RS-M1 `StubFrameSource` to the closure-backed
@@ -27,11 +30,19 @@
 ## ship under `adapters/` and each provide a `newXxxFrameSource`
 ## constructor whose return value can be dropped into the field
 ## directly (the constructor builds the wrapper for the caller).
+##
+## The HTTP side is isonim-tui-serve's server, not a copy of it: the
+## request reader with its bounded bodies, the `authCheck` hook, the
+## `Origin` check, the launch token every WebSocket upgrade must present
+## and the opening handshake are its. `newServer` configures one with an
+## `onConnection` hook that runs this module's hello/F/M/I loop on each
+## upgraded socket, so a connection reaches the loop only after those
+## checks. `launchToken` is the token of this server; a client presents it
+## as described in isonim-tui-serve (`launchTokenProtocolHeader`).
 
-import std/[asyncdispatch, asynchttpserver, asyncnet, base64,
-            httpcore, json, monotimes, nativesockets, options, os,
-            strutils, times]
-import std/sha1 as sha1Mod
+import std/[asyncdispatch, asynchttpserver, asyncnet, importutils, json,
+            monotimes, net, options, strutils, times]
+from isonim_tui_serve import nil
 
 import ./packet
 import ./packet_video
@@ -55,9 +66,6 @@ when defined(withCodecWebP):
   import ./adapters/webp_lossless_encoder
 
 const
-  WebSocketGuid* = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-    ## Magic GUID required by RFC 6455 §1.3.
-
   ProtocolVersion* = 1
     ## RS-M0 freezes `protocolVersion = 1` for RS-M1 through the
     ## first breaking change.
@@ -66,7 +74,27 @@ const
     ## RFC 6455 §7.4.1 status code for protocol error. Used per
     ## RS-M0 § "Error handling".
 
+  DefaultAddress* = isonim_tui_serve.DefaultAddress
+    ## The interface `BridgeConfig.address` names when the caller leaves it
+    ## unset: loopback only. Listening on any other interface is an explicit
+    ## choice, and `listen` accepts it only together with a
+    ## `BridgeConfig.authCheck`. The launch token is required either way.
+
 type
+  AuthCheck* = isonim_tui_serve.AuthCheck
+    ## Decides whether one incoming HTTP request may be served. Called for
+    ## every request, the WebSocket upgrade included, before anything else
+    ## looks at it; `false` answers `403 Forbidden`, so a rejected upgrade is
+    ## never switched to WebSocket and receives no `hello` and no frames.
+    ## This library implements no check of its own: the deployment that
+    ## embeds the bridge supplies whichever one it needs. It adds to the
+    ## launch token and the `Origin` check, and replaces neither.
+
+  NonLoopbackBindError* = isonim_tui_serve.NonLoopbackBindError
+    ## Raised by `listen` (and so by `serve`) when `BridgeConfig.address` is
+    ## not a loopback address and no `BridgeConfig.authCheck` is configured.
+    ## Raised before any socket is created.
+
   ElementTreeProvider* = ref object
     ## RS-M11: polymorphic handle the bridge consults to emit
     ## element-tree manifests. The bridge calls `buildImpl` on
@@ -84,6 +112,26 @@ type
 
   BridgeConfig* = object
     port*: Port
+      ## `Port(0)` asks the kernel for an ephemeral port; `boundPort` reports
+      ## it after `listen`.
+    address*: string = DefaultAddress
+      ## The interface to bind: loopback (`DefaultAddress`) unless the caller
+      ## sets it. Any address `isLoopbackAddress` rejects (`""` and
+      ## `"0.0.0.0"` mean every IPv4 interface, `"::"` every IPv6 one)
+      ## requires `authCheck`; without one `listen` raises
+      ## `NonLoopbackBindError`. An IPv6 literal is bound as IPv6. The
+      ## default applies to object construction and `default(T)`; a bare
+      ## `var cfg: T` is zero-initialised to `""` and is therefore refused,
+      ## never bound to every interface.
+    authCheck*: AuthCheck
+      ## The place where a deployment plugs in its own authentication check;
+      ## see `AuthCheck`. `nil` (the default) admits every request, which is
+      ## accepted only on a loopback address.
+    allowedOrigins*: seq[string]
+      ## Page origins, besides this bridge's own, that may open a WebSocket
+      ## here (`isonim_tui_serve.ServeConfig.allowedOrigins`): an upgrade
+      ## with any other `Origin` is answered `403` before the protocol
+      ## switch. Empty by default.
     staticDir*: string
     backend*: string
     frameIntervalMs*: int
@@ -194,28 +242,17 @@ type
 
   Server* = ref object
     cfg*: BridgeConfig
-    httpServer*: AsyncHttpServer
+    inner: isonim_tui_serve.Server
+      ## isonim-tui-serve's server; it owns the listening socket.
 
 # ---------------------------------------------------------------------------
 # Handshake helpers
 # ---------------------------------------------------------------------------
 
 proc computeAcceptKey*(clientKey: string): string =
-  ## RFC 6455 §1.3: SHA-1(clientKey ++ guid), base64-encoded.
-  let combined = clientKey & WebSocketGuid
-  {.push warning[Deprecated]: off.}
-  let digest = sha1Mod.secureHash(combined)
-  let bytes = sha1Mod.Sha1Digest(digest)
-  {.pop.}
-  var raw = newString(20)
-  for i in 0 ..< 20: raw[i] = char(bytes[i])
-  encode(raw)
-
-proc readHeader(headers: HttpHeaders; key: string): string =
-  if headers.hasKey(key):
-    result = $headers[key]
-  else:
-    result = ""
+  ## RFC 6455 §1.3: SHA-1(clientKey ++ guid), base64-encoded. isonim-tui-
+  ## serve's, which answers every upgrade this bridge accepts.
+  isonim_tui_serve.computeAcceptKey(clientKey)
 
 # ---------------------------------------------------------------------------
 # Hello builder
@@ -765,7 +802,21 @@ proc frameLoop(client: AsyncSocket; cfg: BridgeConfig;
     # M packet so idle frame streams do not churn manifests.
     if cfg.elementTree != nil:
       await sendElementTreeIfChanged(client, cfg, state)
-    let curr = cfg.frameSource.renderFrame()
+    # A source with no frame it can vouch for this tick raises
+    # FrameNotReadyError: nothing is sent, and the next tick asks again
+    # (the client keeps the last frame it received). The wait happens
+    # after the `try`, as `await` cannot run inside an `except` branch
+    # of an async proc.
+    var curr: Frame
+    var notReady = false
+    try:
+      curr = cfg.frameSource.renderFrame()
+    except FrameNotReadyError:
+      notReady = true
+    if notReady:
+      let skippedMs = int(inMilliseconds(getMonoTime() - tickStart))
+      await sleepAsync(max(1, cfg.frameIntervalMs - skippedMs))
+      continue
 
     # PSZ-M3 note 22: the source changed what it sends after the hello (a
     # renderer that fell back to the synthetic raster, on a headless error or
@@ -1016,7 +1067,16 @@ proc handleInbound(client: AsyncSocket; cfg: BridgeConfig;
     dec.feed(buf[0 ..< n])
     while true:
       let msg = dec.popMessage()
-      if not msg.complete: break
+      if not msg.complete:
+        if dec.closeCode != 0:
+          # The decoder refused a frame: its length is over
+          # `MaxWsFramePayload` (or has the top bit set), 1009; or its
+          # opcode is undefined or a reserved bit is set, 1002. The frames
+          # before it were handled; this connection ends with that code and
+          # the bridge goes on serving the others.
+          await failConnection(client, state, uint16(dec.closeCode), "")
+          return
+        break
       if msg.opcode == wsOpClose:
         state.closed = true
         try: client.close() except CatchableError: discard
@@ -1111,59 +1171,115 @@ proc bridgeOnce(client: AsyncSocket; cfg: BridgeConfig) {.async.} =
   try: client.close() except CatchableError: discard
 
 # ---------------------------------------------------------------------------
-# HTTP entry point
-# ---------------------------------------------------------------------------
-
-proc serveStatic(req: Request; staticDir: string) {.async.} =
-  var path = req.url.path
-  if path == "/" or path == "":
-    path = "/index.html"
-  if "/.." in path or path.startsWith(".."):
-    await req.respond(Http400, "bad path")
-    return
-  let full = staticDir / path[1 ..^ 1]
-  if not fileExists(full):
-    await req.respond(Http404, "not found: " & path)
-    return
-  let body = readFile(full)
-  let mime =
-    if path.endsWith(".html"): "text/html; charset=utf-8"
-    elif path.endsWith(".js"): "application/javascript"
-    elif path.endsWith(".css"): "text/css"
-    else: "application/octet-stream"
-  var headers = newHttpHeaders([("Content-Type", mime)])
-  await req.respond(Http200, body, headers)
-
-proc handleWebSocketUpgrade(req: Request; cfg: BridgeConfig) {.async.} =
-  let key = readHeader(req.headers, "Sec-WebSocket-Key")
-  if key.len == 0:
-    await req.respond(Http400, "missing Sec-WebSocket-Key")
-    return
-  let accept = computeAcceptKey(key.strip())
-  let resp = "HTTP/1.1 101 Switching Protocols\r\n" &
-             "Upgrade: websocket\r\n" &
-             "Connection: Upgrade\r\n" &
-             "Sec-WebSocket-Accept: " & accept & "\r\n\r\n"
-  await req.client.send(resp)
-  await bridgeOnce(req.client, cfg)
-
-proc handler(req: Request; cfg: BridgeConfig) {.async.} =
-  let upgrade = readHeader(req.headers, "Upgrade")
-  if upgrade.toLowerAscii == "websocket":
-    await handleWebSocketUpgrade(req, cfg)
-  else:
-    await serveStatic(req, cfg.staticDir)
-
-# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
+proc isLoopbackAddress*(address: string): bool =
+  ## Whether `address` names only the loopback interface: an IPv4 address in
+  ## 127.0.0.0/8, the IPv6 address `::1`, or the name `localhost`. `""` (every
+  ## interface), `0.0.0.0`, `::`, every other address and every other host
+  ## name are not: a name other than `localhost` may resolve anywhere.
+  isonim_tui_serve.isLoopbackAddress(address)
+
+proc serveConfig(cfg: BridgeConfig): isonim_tui_serve.ServeConfig =
+  ## The isonim-tui-serve configuration that serves `cfg`: its address,
+  ## port, checks and static directory, and the hello/F/M/I loop as the
+  ## connection hook.
+  let bridged = cfg
+  result = isonim_tui_serve.ServeConfig(
+    port: cfg.port,
+    address: cfg.address,
+    authCheck: cfg.authCheck,
+    allowedOrigins: cfg.allowedOrigins,
+    staticDir: cfg.staticDir,
+    onConnection: proc (client: AsyncSocket): Future[void] {.closure, gcsafe.} =
+      bridgeOnce(client, bridged))
+
+proc requireBindAllowed*(cfg: BridgeConfig) =
+  ## Raise `NonLoopbackBindError` unless `cfg` may be listened on: the
+  ## address is loopback, or an `authCheck` is configured. `listen` calls
+  ## it before creating the socket; a CLI can call it to fail early.
+  isonim_tui_serve.requireBindAllowed(serveConfig(cfg))
+
 proc newServer*(cfg: BridgeConfig): Server =
-  Server(cfg: cfg, httpServer: newAsyncHttpServer())
+  ## A bridge for `cfg`, not yet listening. Mints its launch token
+  ## (isonim-tui-serve's `newServer`; raises `OSError` when the system has
+  ## no random bytes to give).
+  Server(cfg: cfg, inner: isonim_tui_serve.newServer(serveConfig(cfg)))
+
+proc launchToken*(s: Server): string =
+  ## The token every WebSocket upgrade to this bridge must present, fixed
+  ## for the server's life. Hand it only to the client the bridge is for,
+  ## and do not log it.
+  isonim_tui_serve.launchToken(s.inner)
+
+proc launchTokenProtocolHeader*(token: string): string =
+  ## The `Sec-WebSocket-Protocol` value a non-browser client sends to
+  ## present `token` (isonim-tui-serve's).
+  isonim_tui_serve.launchTokenProtocolHeader(token)
+
+proc pageUrl*(s: Server): string =
+  ## The reference page's URL with the launch token in its fragment. Only
+  ## meaningful after `listen`.
+  isonim_tui_serve.pageUrl(s.inner)
+
+proc releaseStoredSocket(s: Server) =
+  ## Close the socket `asynchttpserver.listen` stored, when it stored one.
+  ## That proc assigns the socket before `bindAddr`, so a failed bind
+  ## leaves an open descriptor there, and isonim-tui-serve's `listen` does
+  ## not close it. `newAsyncSocket` itself can fail before anything is
+  ## stored, so a nil field is left alone. Closing an already-closed
+  ## socket (one a previous attempt stored) is a no-op.
+  privateAccess(isonim_tui_serve.Server)
+  privateAccess(AsyncHttpServer)
+  let httpServer = s.inner.httpServer
+  if not httpServer.isNil and not httpServer.socket.isNil:
+    httpServer.close()
+
+proc listen*(s: Server) =
+  ## Bind and listen, without accepting anything yet, so a caller can read
+  ## `boundPort` / `boundAddress` (and print them) before the first accept.
+  ## Idempotent. Raises `NonLoopbackBindError`, before any socket exists,
+  ## when `cfg.address` is not loopback and `cfg.authCheck` is nil.
+  ## A bind failure (`EADDRINUSE`, `EADDRNOTAVAIL`, ...) is raised
+  ## unchanged, after the socket stored before `bindAddr` is closed, so a
+  ## retry does not leak a descriptor.
+  try:
+    isonim_tui_serve.listen(s.inner)
+  except NonLoopbackBindError as err:
+    raise err
+  except CatchableError as err:
+    # The socket is already stored. Release it, then re-raise that same
+    # error object so a cleanup failure cannot replace the bind error.
+    try:
+      releaseStoredSocket(s)
+    except CatchableError:
+      discard
+    raise err
+
+proc boundPort*(s: Server): Port =
+  ## The port actually bound, the only meaningful answer when `cfg.port` is
+  ## 0. Before `listen` it reports the configured port.
+  isonim_tui_serve.boundPort(s.inner)
+
+proc boundAddress*(s: Server): string =
+  ## The address the listening socket is actually bound to, read back from
+  ## the socket (`getsockname`). Before `listen` it reports `cfg.address`.
+  isonim_tui_serve.boundAddress(s.inner)
+
+proc acceptLoop*(s: Server) {.async.} =
+  ## Accept forever. `listen` must have been called.
+  await isonim_tui_serve.acceptLoop(s.inner)
 
 proc serve*(s: Server) {.async.} =
-  proc cb(req: Request) {.async.} =
-    await handler(req, s.cfg)
-  await s.httpServer.serve(s.cfg.port, cb)
+  ## `listen`, then `acceptLoop`. Run it with `waitFor`; a refused bind
+  ## surfaces there as `NonLoopbackBindError`.
+  s.listen()
+  await s.acceptLoop()
+
+proc close*(s: Server) =
+  ## Stop listening. Open bridged connections are owned by their own
+  ## futures and are not touched here.
+  isonim_tui_serve.close(s.inner)
 
 proc port*(s: Server): Port = s.cfg.port

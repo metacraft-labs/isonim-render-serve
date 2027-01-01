@@ -63,8 +63,33 @@
     let backend = 'unknown';
     let protocolVersion = 0;
 
+    /*
+     * The launch token. The bridge's command line writes the page URL
+     * with the token in the fragment, `#token=<hex>`, to its --token-file;
+     * a browser never sends the fragment to the server. Taken from there,
+     * it is removed at once from the address bar and this tab's history
+     * entry, and kept in sessionStorage (this tab only) so a reload still
+     * connects. It is valid only while the bridge that minted it runs, and
+     * is presented on the WebSocket upgrade as the subprotocol
+     * `isonim-tui-serve.token.<hex>`, next to `isonim-tui-serve`, which the
+     * server selects (isonim-tui-serve's handshake, which this bridge uses).
+     */
+    const TOKEN_STORAGE_KEY = 'isonim-render-serve.token';
+    function takeLaunchToken() {
+      const m = /(?:^|&)token=([0-9a-f]+)(?:&|$)/.exec(location.hash.slice(1));
+      if (m) {
+        try { sessionStorage.setItem(TOKEN_STORAGE_KEY, m[1]); } catch (e) {}
+        history.replaceState(history.state, '', location.pathname + location.search);
+        return m[1];
+      }
+      try { return sessionStorage.getItem(TOKEN_STORAGE_KEY) || ''; } catch (e) { return ''; }
+    }
+    const launchToken = takeLaunchToken();
+    const protocols = ['isonim-tui-serve'];
+    if (launchToken) protocols.push('isonim-tui-serve.token.' + launchToken);
     const ws = new WebSocket(
-      (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/'
+      (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/',
+      protocols
     );
     ws.binaryType = 'arraybuffer';
 
